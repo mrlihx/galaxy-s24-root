@@ -3,6 +3,7 @@ package com.roottimer.app
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -16,6 +17,7 @@ import android.content.ContentValues
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -37,51 +39,21 @@ import com.roottimer.app.ui.RootTimerColors
 import com.roottimer.app.ui.TextPrimary
 import com.roottimer.app.ui.TextSecondary
 import com.roottimer.app.ui.Warn
+import com.roottimer.app.ui.applyRootTheme
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 这套 payload 的 4 个 KASLR 锚点和全部结构体偏移，是从 DZK2 内核镜像上反汇编
- * 定标出来的，只对这一份内核成立。所以这里用 *整串* 比对 uname -r：只要内核号、
- * changelist 或固件后缀有一位不同，就拒绝执行——地址错一位的后果是内核 panic，
- * 不是"跑不起来"。
+ * 内核校验入口统一放在 [RootTargets]：每个固件构建只放行已按该内核镜像
+ * 定标的 payload（当前 DZK2 / DZJ3）。不按系列名或机型名放行，避免把
+ * 另一份内核的静态地址/结构偏移套上去导致 panic。
  */
-private const val KERNEL_BUILD = "6.1.145-android14-11-3254743"
-
-private val SUPPORTED_KERNELS: Map<String, Set<String>> = mapOf(
-    "e1q" to setOf("6.1.145-android14-11-3254743-abS9210ZCS6DZK2"),
-)
-
-/** 校验结果。ok=false 时 reason 直接展示给用户。 */
-private data class KernelGate(val ok: Boolean, val target: String?, val reason: String)
-
-private fun checkKernel(): KernelGate {
-    val release = System.getProperty("os.version").orEmpty().trim()
-    val device = Build.DEVICE
-    val allowed = SUPPORTED_KERNELS[device]
-        ?: return KernelGate(
-            false, null,
-            "机型不支持：$device（${Build.MODEL}），本包仅适配 e1q / SM-S9210"
-        )
-    if (!release.startsWith(KERNEL_BUILD)) {
-        return KernelGate(
-            false, null,
-            "内核不符：$release\n需要 $KERNEL_BUILD 系列"
-        )
-    }
-    if (release !in allowed) {
-        return KernelGate(
-            false, null,
-            "系统版本不符：$release\n已定标：${allowed.first()}"
-        )
-    }
-    return KernelGate(true, release.takeLast(4), "内核校验通过：$release")
-}
+private fun checkKernel(): TargetGate = RootTargets.current()
 
 class MainActivity : ComponentActivity() {
 
-    private val gate: KernelGate = checkKernel()
+    private val gate: TargetGate = checkKernel()
     private val deviceTarget: String? = gate.target
     private val deviceSupported: Boolean = gate.ok
 
@@ -99,98 +71,288 @@ class MainActivity : ComponentActivity() {
     private var isRunning by mutableStateOf(false)
     private var statusText by mutableStateOf("")
     private var statusColor by mutableStateOf(Color(0xFF8B98A5))
-    private var autoRoot by mutableStateOf(false)
     private var moduleMode by mutableStateOf(false)
     private var autoSoftReboot by mutableStateOf(true)
+    private var ksuVersion by mutableStateOf(RootService.DRIVER_325)
     private var showRunConfirm by mutableStateOf(false)
-    private var showAutoConfirm by mutableStateOf(false)
+    private var showClearConfirm by mutableStateOf(false)
     private var showManagerDialog by mutableStateOf(false)
     private val logs = mutableStateListOf<String>()
+    private val logFileLock = Any()
+    private var logFile: File? = null
 
     private var boundService: IRootService? = null
+    private var serviceBinder: IBinder? = null
     private var boundArgs: Shizuku.UserServiceArgs? = null
+    private var binding = false
+    private var bindingStartedAt = 0L
+    private var lastBindAttemptAt = 0L
+    private var bindFailureLogged = false
     private var runRequested = false
+    private var lastPermissionRequestAt = 0L
 
     private val permissionResultListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == REQ_PERM &&
-                grantResult == PackageManager.PERMISSION_GRANTED
-            ) {
-                main.post {
+            if (requestCode != REQ_PERM) return@OnRequestPermissionResultListener
+            main.post {
+                if (grantResult == PackageManager.PERMISSION_GRANTED) {
                     appendLog(getString(R.string.log_granted))
+                    refreshShizukuState()
                     ensureBound()
-                }
-            } else {
-                main.post {
+                } else {
                     appendLog(getString(R.string.log_permission_denied))
+                    refreshShizukuState()
                     setStatus(getString(R.string.status_permission_denied), Danger)
-                    rootLabel = "无法检查"
-                    rootDetail = "需要 Shizuku 权限"
+                    rootLabel = getString(R.string.root_unknown)
+                    rootDetail = getString(R.string.root_unknown_need_permission)
+                    rootDot = Warn
                 }
             }
         }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        main.post {
-            shizukuLabel = getString(R.string.shizuku_connected)
-            shizukuDot = Accent
-            if (deviceSupported) runEnabled = true
-            // 권한이 이미 있으면 상태 조회용으로 서비스를 바인딩해 둔다
-            if (checkPermission()) ensureBound() else runCatching {
-                Shizuku.requestPermission(REQ_PERM)
-            }
-        }
+        main.post { refreshShizukuState(requestPermission = true) }
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         main.post {
-            shizukuLabel = getString(R.string.shizuku_dead)
-            shizukuDot = Danger
-            setStatus(getString(R.string.status_shizuku_dead), Danger)
+            boundService = null
+            serviceBinder = null
+            binding = false
+            refreshShizukuState()
         }
     }
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            if (binder?.pingBinder() != true) return
+            if (binder == null || !binder.pingBinder()) {
+                main.post {
+                    binding = false
+                    appendLog("warn: Shizuku 服务回调无效，准备重试绑定…")
+                    if (runRequested) onBindFailed() else scheduleRebind()
+                }
+                return
+            }
             val service = IRootService.Stub.asInterface(binder)
+            val ready = runCatching { service.isReady() }.getOrDefault(false)
+            if (!ready) {
+                main.post {
+                    binding = false
+                    serviceBinder = null
+                    appendLog("warn: Shizuku UserService 未就绪，准备重试绑定…")
+                    if (runRequested) onBindFailed() else scheduleRebind()
+                }
+                return
+            }
+            serviceBinder = binder
             boundService = service
+            binding = false
+            bindFailureLogged = false
+            main.removeCallbacks(bindTimeout)
             if (runRequested) {
                 runRequested = false
-                launch(service)
+                main.post { launch(service) }
             } else {
                 main.post { updateRootBadge() }
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            serviceBinder = null
             boundService = null
+            binding = false
+            main.post {
+                main.removeCallbacks(bindTimeout)
+                if (running.get()) {
+                    abortRun("Shizuku 服务已断开（执行中断）")
+                } else {
+                    appendLog("warn: Shizuku UserService 已断开，稍后重试绑定")
+                    refreshShizukuState()
+                }
+            }
         }
     }
 
-    /** Bind the UserService for status queries (and reuse it for runs). */
-    private fun ensureBound() {
-        if (boundService != null || !checkPermission()) return
+    private fun isShizukuAlive(): Boolean =
+        runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+
+    private fun shizukuPermissionGranted(): Boolean =
+        runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }
+            .getOrDefault(false)
+
+    /** A bound handle is only trusted while its binder and remote service still answer. */
+    private fun isServiceUsable(service: IRootService? = boundService): Boolean {
+        val svc = service ?: return false
+        val binder = serviceBinder ?: return false
+        return try {
+            binder.isBinderAlive && binder.pingBinder() && svc.isReady()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private val bindTimeout = Runnable {
+        if (!running.get()) return@Runnable
+        if (boundService != null && isServiceUsable()) return@Runnable
+        abortRun(getString(R.string.status_shizuku_bind_failed))
+    }
+
+    private fun scheduleRebind() {
+        bindTimeout.let { main.removeCallbacks(it) }
+        main.postDelayed({
+            if (!running.get() && isShizukuAlive() && shizukuPermissionGranted()) {
+                ensureBound(force = true)
+            }
+        }, 600L)
+    }
+
+    private fun onBindFailed() {
+        binding = false
+        main.removeCallbacks(bindTimeout)
+        if (runRequested) {
+            abortRun(getString(R.string.status_shizuku_bind_failed))
+        } else {
+            updateRootBadge()
+        }
+    }
+
+    private fun abortRun(message: String) {
+        runRequested = false
+        main.removeCallbacks(bindTimeout)
+        binding = false
+        running.set(false)
+        isRunning = false
+        runLabel = getString(R.string.run_root)
+        runEnabled = deviceSupported && isShizukuAlive() && shizukuPermissionGranted()
+        appendLog("error: $message")
+        setStatus(message, Danger)
+        updateRootBadge()
+    }
+
+    private fun maybeRequestShizukuPermission() {
+        if (runCatching { checkPermission() }.getOrDefault(false)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPermissionRequestAt < 2500L) return
+        lastPermissionRequestAt = now
+        runCatching { Shizuku.requestPermission(REQ_PERM) }
+            .onFailure { appendLog("error: 请求 Shizuku 权限失败: ${it.message}") }
+    }
+
+    /**
+     * Single source of truth for the Shizuku status row. Always derives the
+     * label/dot from the live binder + permission state, so a stale "disconnected"
+     * banner can never coexist with a "connected" row after a binder restart.
+     */
+    private fun refreshShizukuState(requestPermission: Boolean = false) {
+        if (!isShizukuAlive()) {
+            shizukuLabel = getString(R.string.shizuku_disconnected)
+            shizukuDot = Danger
+            boundService = null
+            serviceBinder = null
+            binding = false
+            if (!running.get()) runEnabled = false
+            setStatus(getString(R.string.status_shizuku_dead), Danger)
+            if (runRequested) abortRun(getString(R.string.status_shizuku_dead))
+            updateRootBadge()
+            return
+        }
+        val permitted = shizukuPermissionGranted()
+        if (permitted) {
+            shizukuLabel = getString(R.string.shizuku_connected_authorized)
+            shizukuDot = Accent
+            if (deviceSupported && !running.get()) runEnabled = true
+            clearStaleShizukuStatus()
+            ensureBound()
+        } else {
+            shizukuLabel = getString(R.string.shizuku_connected_unauthorized)
+            shizukuDot = Warn
+            if (deviceSupported && !running.get()) runEnabled = true
+            if (requestPermission) maybeRequestShizukuPermission()
+        }
+        updateRootBadge()
+    }
+
+    private fun clearStaleShizukuStatus() {
+        val stale = setOf(
+            getString(R.string.status_shizuku_start),
+            getString(R.string.status_shizuku_dead),
+            getString(R.string.status_requesting),
+            getString(R.string.status_permission_denied),
+            getString(R.string.status_shizuku_bind_failed),
+        )
+        if (statusText in stale) {
+            val warning = gate.warning
+            if (warning != null) setStatus(warning, Warn) else setStatus("", TextSecondary)
+        }
+    }
+
+    /**
+     * Bind the UserService for status queries (and reuse it for runs).
+     *
+     * Robust against the two states that used to leave the UI stuck on
+     * "正在连接 Shizuku 服务…":
+     *  - a stale/dead [boundService] left over from a previous Shizuku session;
+     *  - a bind callback that never arrives (watchdog in [updateRootBadge] /
+     *    [bindTimeout] retries, then reports a visible failure instead of hanging).
+     */
+    private fun ensureBound(force: Boolean = false) {
+        if (!isShizukuAlive() || !shizukuPermissionGranted()) return
+        if (boundService != null) {
+            if (isServiceUsable()) return
+            // Never tear down the UserService while an exploit may be parked in it.
+            if (running.get()) return
+            boundService = null
+            serviceBinder = null
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (!force) {
+            if (binding && now - bindingStartedAt < BIND_TIMEOUT_MS) return
+            if (now - lastBindAttemptAt < BIND_RETRY_COOLDOWN_MS) return
+        } else if (binding && now - bindingStartedAt < BIND_FORCE_SETTLE_MS) {
+            return
+        }
+        binding = false
+        // Detach a previous, never-completed bind attempt (keep the process).
+        boundArgs?.let { old -> runCatching { Shizuku.unbindUserService(old, conn, false) } }
+        lastBindAttemptAt = now
+        binding = true
+        bindingStartedAt = now
         val args = Shizuku.UserServiceArgs(
             ComponentName(packageName, RootService::class.java.name)
         )
             .daemon(false)
             .processNameSuffix("roottimer")
             .debuggable(false)
-            .version(4)
+            .version(5)
         boundArgs = args
-        runCatching { Shizuku.bindUserService(args, conn) }
+        val result = runCatching { Shizuku.bindUserService(args, conn) }
+        if (result.isFailure) {
+            binding = false
+            val message = result.exceptionOrNull()?.message ?: "unknown"
+            if (!bindFailureLogged) {
+                appendLog("error: 绑定 Shizuku 服务失败: $message")
+                bindFailureLogged = true
+            }
+            onBindFailed()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        applyRootTheme(nightMask == Configuration.UI_MODE_NIGHT_YES)
         enableEdgeToEdge()
-        autoRoot = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-            .getBoolean(Prefs.AUTO_ROOT, false)
+        cleanupRemovedAutoRootArtifacts()
+        logFile = File(filesDir, "root_logs.txt")
+        restoreLogs()
         moduleMode = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getBoolean(Prefs.MODE_LSPD, false)
         autoSoftReboot = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             .getBoolean(Prefs.AUTO_SOFT_REBOOT, true)
+        ksuVersion = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+            .getString(Prefs.KSU_DRIVER, RootService.DRIVER_325)
+            ?.takeIf { it == RootService.DRIVER_331 || it == RootService.DRIVER_332 }
+            ?: RootService.DRIVER_325
 
         if (!deviceSupported) {
             rootLabel = getString(R.string.root_unsupported)
@@ -204,6 +366,10 @@ class MainActivity : ComponentActivity() {
             rootLabel = getString(R.string.root_checking)
             appendLog(gate.reason)
             appendLog("目标固件：$deviceTarget（${Build.VERSION.INCREMENTAL}）")
+            gate.warning?.let {
+                appendLog("注意：$it")
+                setStatus(it, Warn)
+            }
         }
         shizukuLabel = getString(R.string.shizuku_checking)
         if (runLabel.isEmpty()) runLabel = getString(R.string.run_root)
@@ -212,16 +378,14 @@ class MainActivity : ComponentActivity() {
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
 
-        if (Shizuku.pingBinder()) {
-            shizukuLabel = getString(R.string.shizuku_connected)
-            shizukuDot = Accent
-            if (deviceSupported) runEnabled = true
+        if (isShizukuAlive()) {
+            refreshShizukuState(requestPermission = true)
         } else {
             shizukuLabel = getString(R.string.shizuku_waiting)
             shizukuDot = Warn
             setStatus(getString(R.string.status_shizuku_start), Warn)
+            updateRootBadge()
         }
-        updateRootBadge()
 
         setContent {
             MaterialTheme(colorScheme = RootTimerColors) {
@@ -236,27 +400,18 @@ class MainActivity : ComponentActivity() {
                     runLabel = runLabel,
                     runEnabled = runEnabled,
                     isRunning = isRunning,
-                    autoRoot = autoRoot,
                     moduleMode = moduleMode,
                     targetLabel = deviceTarget ?: "不支持",
                     autoSoftReboot = autoSoftReboot,
+                    ksuVersion = ksuVersion,
                     logs = logs,
                     onRun = { showRunConfirm = true },
-                    onAutoToggle = { checked ->
-                        if (checked) showAutoConfirm = true
-                        else {
-                            autoRoot = false
-                            getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-                                .edit().putBoolean(Prefs.AUTO_ROOT, false).apply()
-                            appendLog(getString(R.string.log_auto_off))
-                        }
-                    },
                     onModuleToggle = { checked ->
                         moduleMode = checked
                         getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
                             .edit().putBoolean(Prefs.MODE_LSPD, checked).apply()
                         appendLog(
-                            if (checked) "已切换：LSPosed/模块模式（会跑 module stage，可能软重启）"
+                            if (checked) "已切换：LSPosed/模块模式（跑 module stage，需框架软重启激活）"
                             else "已切换：标准模式（最快最稳，不加载模块）"
                         )
                     },
@@ -264,13 +419,32 @@ class MainActivity : ComponentActivity() {
                         autoSoftReboot = checked
                         getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
                             .edit().putBoolean(Prefs.AUTO_SOFT_REBOOT, checked).apply()
-                        appendLog(if (checked) "已开启：Root 后自动软重启（激活 LSPosed）" else "已关闭：Root 后不自动软重启")
+                        appendLog(if (checked) "已开启：Root 后自动重启框架（zygote）激活模块，不重启内核" else "已关闭：Root 后不自动软重启")
+                    },
+                    onKsuVersionChange = { version ->
+                        if (version != ksuVersion && !isRunning) {
+                            ksuVersion = version
+                            getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+                                .edit().putString(Prefs.KSU_DRIVER, version).apply()
+                            appendLog(
+                                when (version) {
+                                    RootService.DRIVER_331 -> "已切换驱动：KernelSU 3.3.1 KDP（需配官方 v3.3.1 管理器；late-load 跑 module stage）"
+                                    RootService.DRIVER_332 -> "已切换驱动：KernelSU 3.3.2 KDP（需配官方 v3.3.2 管理器；late-load 跑 module stage）"
+                                    else -> "已切换驱动：KernelSU 3.2.5（需配 3.2.5 管理器；--ephemeral）"
+                                }
+                            )
+                        }
                     },
                     onSoftRebootNow = { softRebootNow() },
                     onFixKernelFeatures = { fixKernelFeatures() },
                     onExportLogs = { exportLogs() },
+                    onClearLogs = { showClearConfirm = true },
                     onOpenManager = { openManagerApp() },
                     onOpenLsposed = { openLsposed() },
+                    onOpenRepo = { openRepo() },
+                    onOpenManager325 = { openUrl(getString(R.string.manager_url)) },
+                    onOpenManager331 = { openUrl(getString(R.string.manager_url_331)) },
+                    onOpenManager332 = { openUrl(getString(R.string.manager_url_332)) },
                 )
 
                 if (showRunConfirm) {
@@ -306,39 +480,21 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showAutoConfirm) {
-                    AlertDialog(
-                        onDismissRequest = {
-                            showAutoConfirm = false
-                            autoRoot = false
-                        },
-                        title = { Text(stringResource(R.string.dialog_auto_title), fontWeight = FontWeight.Bold) },
-                        text = {
-                            Text(stringResource(R.string.dialog_auto_msg))
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                showAutoConfirm = false
-                                autoRoot = true
-                                getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-                                    .edit().putBoolean(Prefs.AUTO_ROOT, true).apply()
-                                appendLog(getString(R.string.log_auto_on))
-                                requestNotifPermissionIfNeeded()
-                            }) { Text(stringResource(R.string.dialog_auto_confirm), fontWeight = FontWeight.Bold) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = {
-                                showAutoConfirm = false
-                                autoRoot = false
-                            }) { Text(stringResource(R.string.dialog_cancel)) }
-                        },
-                    )
-                }
                 if (showManagerDialog) {
                     AlertDialog(
                         onDismissRequest = { showManagerDialog = false },
                         title = { Text(stringResource(R.string.manager_dialog_title), fontWeight = FontWeight.Bold) },
-                        text = { Text(stringResource(R.string.manager_dialog_msg)) },
+                        text = {
+                            Text(
+                                stringResource(
+                                    when (ksuVersion) {
+                                        RootService.DRIVER_331 -> R.string.manager_dialog_msg_331
+                                        RootService.DRIVER_332 -> R.string.manager_dialog_msg_332
+                                        else -> R.string.manager_dialog_msg
+                                    }
+                                )
+                            )
+                        },
                         confirmButton = {
                             TextButton(onClick = {
                                 showManagerDialog = false
@@ -352,12 +508,140 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+
+                if (showClearConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { showClearConfirm = false },
+                        title = { Text("清空运行日志", fontWeight = FontWeight.Bold) },
+                        text = { Text("将清空当前显示的日志，并删除本地保存的日志文件，操作不可恢复。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showClearConfirm = false
+                                clearLogs()
+                            }) { Text("清空", fontWeight = FontWeight.Bold) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showClearConfirm = false }) {
+                                Text(stringResource(R.string.dialog_cancel))
+                            }
+                        },
+                    )
+                }
             }
+        }
+    }
+
+    private fun clearLogs() {
+        synchronized(logFileLock) {
+            logs.clear()
+            val f = logFile
+            if (f != null) {
+                runCatching { if (f.exists()) f.writeText("") }
+            }
+        }
+        setStatus("日志已清空", Accent)
+    }
+
+    /** Remove preferences / WorkManager database left by the removed auto-root feature. */
+    private fun cleanupRemovedAutoRootArtifacts() {
+        runCatching {
+            getSharedPreferences(Prefs.NAME, MODE_PRIVATE).edit()
+                .remove("auto_root")
+                .apply()
+        }
+        runCatching {
+            val dir = noBackupFilesDir
+            listOf(
+                "androidx.work.workdb",
+                "androidx.work.workdb-wal",
+                "androidx.work.workdb-shm",
+                "androidx.work.workdb-journal",
+            ).forEach { name -> File(dir, name).delete() }
+        }
+    }
+
+    /** Current kernel boot identity; unchanged across soft reboot, changes on real reboot. */
+    private fun readBootKey(): String? {
+        runCatching {
+            File("/proc/sys/kernel/random/boot_id").readText().trim()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return "boot_id:$it" }
+        return runCatching {
+            File("/proc/stat").useLines { lines ->
+                lines.firstOrNull { it.startsWith("btime ") }
+                    ?.trim()?.split(Regex("\\s+"))?.getOrNull(1)
+            }
+        }.getOrNull()?.takeIf { !it.isNullOrBlank() }?.let { "btime:$it" }
+    }
+
+    private fun markRootedSession() {
+        val key = readBootKey() ?: return
+        runCatching {
+            getSharedPreferences(Prefs.NAME, MODE_PRIVATE).edit()
+                .putString(Prefs.ROOTED_BOOT_ID, key)
+                .commit()
+        }
+    }
+
+    private fun clearRootedSession() {
+        runCatching {
+            getSharedPreferences(Prefs.NAME, MODE_PRIVATE).edit()
+                .remove(Prefs.ROOTED_BOOT_ID)
+                .commit()
+        }
+    }
+
+    /** true=rooted this boot, false=previous session invalidated by reboot, null=no record. */
+    private fun sessionRootState(): Boolean? {
+        val stored = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+            .getString(Prefs.ROOTED_BOOT_ID, null) ?: return null
+        val current = readBootKey() ?: return null
+        if (stored == current) return true
+        clearRootedSession()
+        return false
+    }
+
+    private fun encodeLogLine(line: String): String =
+        line.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n")
+
+    private fun decodeLogLine(line: String): String {
+        if (!line.contains('\\')) return line
+        val sb = StringBuilder(line.length)
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if (c == '\\' && i + 1 < line.length) {
+                when (line[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    else -> { sb.append(c); i++ }
+                }
+            } else {
+                sb.append(c); i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun restoreLogs() {
+        val f = logFile ?: return
+        if (!f.isFile) return
+        val loaded = runCatching { f.readLines() }.getOrDefault(emptyList())
+        val tail = if (loaded.size > MAX_LOGS) loaded.takeLast(MAX_LOGS) else loaded
+        logs.clear()
+        tail.forEach { logs.add(decodeLogLine(it)) }
+        if (loaded.size > MAX_LOGS) rewriteLogFile()
+    }
+
+    private fun rewriteLogFile() {
+        val f = logFile ?: return
+        runCatching {
+            f.writeText(logs.joinToString("\n") { encodeLogLine(it) } + if (logs.isEmpty()) "" else "\n")
         }
     }
 
     override fun onResume() {
         super.onResume()
+        main.post { refreshShizukuState() }
         main.post(badgePoller)
     }
 
@@ -368,6 +652,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        main.removeCallbacks(bindTimeout)
         runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
@@ -377,7 +662,7 @@ class MainActivity : ComponentActivity() {
     private val badgePoller = object : Runnable {
         override fun run() {
             updateRootBadge()
-            main.postDelayed(this, 3000)
+            main.postDelayed(this, 1500)
         }
     }
 
@@ -393,43 +678,73 @@ class MainActivity : ComponentActivity() {
             runLabel = getString(R.string.run_blocked)
             return
         }
-        val rooted = try {
+        val direct = try {
             File("/proc/modules").useLines { lines ->
                 lines.any { it.startsWith("kernelsu ") }
             }
         } catch (_: Exception) {
             null
-        } ?: try {
-            boundService?.isRooted()
-        } catch (_: Exception) {
-            null
-        } ?: run {
+        }
+        val svcUsable = isServiceUsable()
+        if (boundService != null && !svcUsable && !running.get()) {
+            // Stale handle from a dead/restarted Shizuku session: drop and rebind.
+            boundService = null
+            serviceBinder = null
+        }
+        val viaService = if (direct == null && svcUsable) {
+            try {
+                boundService?.isRooted()
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        val rooted: Boolean? = direct ?: viaService ?: when (sessionRootState()) {
+            true -> true
+            false -> false
+            null -> null
+        }
+        if (rooted == null) {
             rootLabel = getString(R.string.root_unknown)
-            rootDetail = getString(R.string.root_unknown_detail)
+            val connected = isShizukuAlive()
+            val permitted = connected && shizukuPermissionGranted()
+            val now = SystemClock.elapsedRealtime()
+            if (permitted && binding && now - bindingStartedAt >= BIND_TIMEOUT_MS) {
+                binding = false
+                appendLog("warn: Shizuku 服务绑定超时，正在重试…")
+                if (runRequested) {
+                    abortRun(getString(R.string.status_shizuku_bind_failed))
+                }
+            }
+            val waitingBind = if (binding) {
+                true
+            } else {
+                lastBindAttemptAt > 0 && now - lastBindAttemptAt < BIND_RETRY_COOLDOWN_MS
+            }
+            rootDetail = when {
+                !connected -> getString(R.string.root_unknown_no_shizuku)
+                !permitted -> getString(R.string.root_unknown_need_permission)
+                boundService != null -> getString(R.string.root_unknown_detail)
+                waitingBind -> getString(R.string.root_unknown_binding)
+                else -> getString(R.string.root_unknown_bind_failed)
+            }
             rootDot = Warn
+            if (permitted && boundService == null && !binding && now - lastBindAttemptAt >= BIND_RETRY_COOLDOWN_MS) {
+                ensureBound(force = runRequested)
+            }
             return
         }
         if (rooted) {
+            markRootedSession()
             rootLabel = getString(R.string.root_rooted)
             rootDetail = getString(R.string.root_rooted_detail)
             rootDot = Accent
             runLabel = getString(R.string.run_reroot)
         } else {
+            clearRootedSession()
             rootLabel = getString(R.string.root_not_rooted)
             rootDetail = getString(R.string.root_not_detail)
             rootDot = TextSecondary
             runLabel = getString(R.string.run_root)
-        }
-    }
-
-    private fun requestNotifPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(
-                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF
-            )
         }
     }
 
@@ -440,15 +755,22 @@ class MainActivity : ComponentActivity() {
             runEnabled = false
             return
         }
+        if (!isShizukuAlive()) {
+            appendLog("error: Shizuku 未连接，请先启动 Shizuku")
+            refreshShizukuState()
+            return
+        }
         if (!running.compareAndSet(false, true)) return
         isRunning = true
         runEnabled = false
         runLabel = getString(R.string.run_running)
-        logs.clear()
+        val ts = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+        appendLog("—— 开始执行 · $ts ——")
         appendLog(getString(R.string.log_run_started))
         runRequested = true
-        if (Shizuku.getVersion() >= 11 && !checkPermission()) {
+        if (Shizuku.getVersion() >= 11 && !shizukuPermissionGranted()) {
             setStatus(getString(R.string.status_requesting), Warn)
+            lastPermissionRequestAt = SystemClock.elapsedRealtime()
             runCatching { Shizuku.requestPermission(REQ_PERM) }
                 .onFailure {
                     runRequested = false
@@ -461,16 +783,22 @@ class MainActivity : ComponentActivity() {
             return
         }
         val svc = boundService
-        if (svc != null) {
+        if (svc != null && isServiceUsable(svc)) {
             runRequested = false
             launch(svc)
         } else {
-            ensureBound() // onServiceConnected launches it
+            if (svc != null) {
+                boundService = null
+                serviceBinder = null
+            }
+            main.removeCallbacks(bindTimeout)
+            main.postDelayed(bindTimeout, BIND_TIMEOUT_MS)
+            ensureBound(force = true) // onServiceConnected launches it
+            if (!binding && !runRequested) return // synchronous failure already aborted
         }
     }
 
-    private fun checkPermission(): Boolean =
-        Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    private fun checkPermission(): Boolean = shizukuPermissionGranted()
 
     private fun launch(service: IRootService) {
         setStatus(getString(R.string.status_running), Warn)
@@ -483,14 +811,16 @@ class MainActivity : ComponentActivity() {
                 main.post {
                     appendLog(getString(R.string.log_exit_fmt, exitCode, ksuLoaded))
                     if (ksuLoaded) {
+                        markRootedSession()
                         appendLog(getString(R.string.log_root_ok))
                         setStatus(getString(R.string.status_root_ok), Accent)
                         // The "install KernelSU manager" dialog is only
                         // useful once; never nag on every successful run.
                         val mp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
-                        if (!mp.getBoolean(Prefs.MANAGER_DIALOG_SHOWN, false)) {
+                        val dialogKey = Prefs.MANAGER_DIALOG_SHOWN + "_" + ksuVersion
+                        if (!mp.getBoolean(dialogKey, false)) {
                             showManagerDialog = true
-                            mp.edit().putBoolean(Prefs.MANAGER_DIALOG_SHOWN, true).apply()
+                            mp.edit().putBoolean(dialogKey, true).apply()
                         }
                     } else if (exitCode == 0) {
                         appendLog(getString(R.string.log_unverified))
@@ -511,15 +841,17 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { service.setMode(moduleMode) }
         runCatching { service.setSoftReboot(autoSoftReboot) }
+        runCatching { service.setKsuVersion(ksuVersion) }
         runCatching { service.runExploit(cb) }
             .onFailure {
                 main.post {
+                    main.removeCallbacks(bindTimeout)
                     appendLog("error: ${it.message}")
                     setStatus(getString(R.string.status_error), Danger)
                     running.set(false)
                     isRunning = false
                     runEnabled = true
-                    runLabel = "루트 실행"
+                    runLabel = getString(R.string.run_root)
                 }
             }
     }
@@ -527,7 +859,8 @@ class MainActivity : ComponentActivity() {
     private fun exportLogs() {
         Thread({
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val name = "GalaxyS24-DZK2-log-${deviceTarget ?: "unsupported"}-$ts.txt"
+            val logTag = deviceTarget ?: "unsupported"
+            val name = "GalaxyS24-$logTag-log-$ts.txt"
             val sb = StringBuilder()
             sb.appendLine("Galaxy S24 临时 Root（CVE-2026-98260）诊断日志")
             sb.appendLine("time=$ts")
@@ -536,11 +869,20 @@ class MainActivity : ComponentActivity() {
             }.getOrDefault("?"))
             sb.appendLine("target=${deviceTarget ?: "UNSUPPORTED"}")
             sb.appendLine("gate=${if (deviceSupported) "pass" else gate.reason}")
+            sb.appendLine("verification=${gate.binding?.verification?.label ?: "-"}")
+            sb.appendLine("payload=${gate.profile?.let { "${it.stdPayload} / ${it.lspdPayload}" } ?: "-"}")
             sb.appendLine("model=${Build.MODEL} device=${Build.DEVICE} brand=${Build.BRAND}")
             sb.appendLine("incremental=${Build.VERSION.INCREMENTAL}")
             sb.appendLine("fingerprint=${Build.FINGERPRINT}")
             sb.appendLine("kernel=${System.getProperty("os.version")}")
-            sb.appendLine("mode=${if (moduleMode) "LSPosed" else "standard"} autoSoftReboot=$autoSoftReboot autoRoot=$autoRoot")
+            sb.appendLine("mode=${if (moduleMode) "LSPosed" else "standard"} autoSoftReboot=$autoSoftReboot")
+            sb.appendLine(
+                "driver=KernelSU " + when (ksuVersion) {
+                    RootService.DRIVER_331 -> "3.3.1 KDP"
+                    RootService.DRIVER_332 -> "3.3.2 KDP"
+                    else -> "3.2.5"
+                }
+            )
             sb.appendLine("shizuku=${shizukuLabel} root=${rootLabel}")
             sb.appendLine("--- logs ---")
             logs.forEach { sb.appendLine(it) }
@@ -552,7 +894,7 @@ class MainActivity : ComponentActivity() {
                     put(MediaStore.Downloads.MIME_TYPE, "text/plain")
                     put(
                         MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/GalaxyS24-DZK2"
+                        Environment.DIRECTORY_DOWNLOADS + "/GalaxyS24-$logTag"
                     )
                 }
                 val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -562,7 +904,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val where = if (saved) {
-                "下载/GalaxyS24-DZK2/$name"
+                "下载/GalaxyS24-$logTag/$name"
             } else {
                 runCatching {
                     val f = java.io.File(getExternalFilesDir(null), name)
@@ -578,8 +920,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun appendLog(line: String) {
-        if (logs.size > 4000) return // hard cap
-        logs.add(line)
+        synchronized(logFileLock) {
+            while (logs.size >= MAX_LOGS) logs.removeAt(0)
+            logs.add(line)
+            val f = logFile ?: return
+            runCatching { f.appendText(encodeLogLine(line) + "\n") }
+            if (f.length() > MAX_LOG_FILE_BYTES) rewriteLogFile()
+        }
     }
 
     private fun fixKernelFeatures() {
@@ -621,11 +968,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openManagerApp() {
-        openAppOrUrl("me.weishu.kernelsu", getString(R.string.manager_url))
+        val url = getString(
+            when (ksuVersion) {
+                RootService.DRIVER_331 -> R.string.manager_url_331
+                RootService.DRIVER_332 -> R.string.manager_url_332
+                else -> R.string.manager_url
+            }
+        )
+        openAppOrUrl("me.weishu.kernelsu", url)
     }
 
     private fun openLsposed() {
         openAppOrUrl("org.lsposed.manager", null)
+    }
+
+    private fun openRepo() {
+        openUrl(getString(R.string.repo_url))
+    }
+
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { appendLog("打开链接失败: ${it.message}") }
     }
 
     private fun openAppOrUrl(pkg: String, url: String?) {
@@ -650,6 +1013,10 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val REQ_PERM = 101
-        private const val REQ_NOTIF = 102
+        private const val BIND_TIMEOUT_MS = 6000L
+        private const val BIND_FORCE_SETTLE_MS = 1000L
+        private const val BIND_RETRY_COOLDOWN_MS = 1500L
+        private const val MAX_LOGS = 2000
+        private const val MAX_LOG_FILE_BYTES = 512 * 1024L
     }
 }

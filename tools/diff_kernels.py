@@ -1,5 +1,5 @@
 import os
-﻿a=open(os.environ.get("KERNEL_A", "kernel_a"), "rb").read()
+a=open(os.environ.get("KERNEL_A", "kernel_a"), "rb").read()
 b=open(os.environ.get("KERNEL_B", "kernel_b"), "rb").read()
 print("sizes",len(a),len(b))
 n=0; first=[]; last=[]

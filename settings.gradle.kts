@@ -20,5 +20,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io")
     }
 }
-rootProject.name = "GalaxyS24UDZJ3"
+rootProject.name = "GalaxyS24SeriesRoot"
 include(":app")

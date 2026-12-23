@@ -77,7 +77,10 @@
 
 /* All kernel-build-specific constants (sites, cache sizes, struct offsets,
  * link-time symbols) live in offsets.h; only exploit tuning stays here. */
-#include "offsets.h"
+#ifndef ROOT_OFFSETS_HEADER
+#define ROOT_OFFSETS_HEADER "offsets.h"
+#endif
+#include ROOT_OFFSETS_HEADER
 
 /* (selinux_state / panic_on_warn / workqueue-UMH constants: offsets.h) */
 /* (umh struct layouts + ROOT_UMH_* page slots: offsets.h) */
@@ -1446,15 +1449,38 @@ static void write_umh_script(void)
         "unshare -m sh -c '\n"
         "  mount --bind /data/local/tmp/samtimer/ksud /system/bin/logcat || { echo mount_failed; exit 11; }\n"
         "  echo \"[umh] bind mounted kdp\"\n"
-        "  /system/bin/logcat --version\n"
-        "  /system/bin/logcat late-load --ephemeral --allow-shell --package-name me.weishu.kernelsu\n"
-        "  RC=$?\n"
-        "  if [ \"$RC\" != 0 ]; then\n"
-        "    echo \"[umh] ephemeral rc=$RC; retry plain\"\n"
-        "    /system/bin/logcat late-load --allow-shell --package-name me.weishu.kernelsu\n"
-        "    RC=$?\n"
-        "  fi\n"
-        "  echo \"[umh] late_rc=$RC\"\n"
+        "  VER=$(/system/bin/logcat --version 2>&1 | head -1)\n"
+        "  echo \"[umh] ksud: $VER\"\n"
+        "  case \"$VER\" in\n"
+        "    *3.3.*)\n"
+        "      # 3.3.x stock late-load runs the module stage and has no\n"
+        "      # 3.2.5 --ephemeral shortcut. Hide am so ksud does not\n"
+        "      # auto-launch the KernelSU manager.\n"
+        "      mkdir -p /data/local/tmp/samtimer/nowam\n"
+        "      printf \"#!/system/bin/sh\\nexit 0\\n\" > /data/local/tmp/samtimer/nowam/am\n"
+        "      chmod 755 /data/local/tmp/samtimer/nowam/am\n"
+        "      export PATH=/data/local/tmp/samtimer/nowam:/system/bin:/system/xbin\n"
+        "      /system/bin/logcat late-load --allow-shell --package-name me.weishu.kernelsu\n"
+        "      RC=$?\n"
+        "      echo \"[umh] late_rc=$RC (stock 3.3.x module-stage)\"\n"
+        "      ;;\n"
+        "    *)\n"
+#ifdef ROOT_LSPOSED
+        "      /system/bin/logcat late-load --allow-shell --package-name me.weishu.kernelsu\n"
+        "      RC=$?\n"
+        "      echo \"[umh] late_rc=$RC (module-stage mode)\"\n"
+#else
+        "      /system/bin/logcat late-load --ephemeral --allow-shell --package-name me.weishu.kernelsu\n"
+        "      RC=$?\n"
+        "      if [ \"$RC\" != 0 ]; then\n"
+        "        echo \"[umh] ephemeral rc=$RC; retry plain\"\n"
+        "        /system/bin/logcat late-load --allow-shell --package-name me.weishu.kernelsu\n"
+        "        RC=$?\n"
+        "      fi\n"
+        "      echo \"[umh] late_rc=$RC\"\n"
+#endif
+        "      ;;\n"
+        "  esac\n"
         "  grep -i kernelsu /proc/modules 2>/dev/null || echo no-module\n"
         "  dmesg 2>/dev/null | grep -iE \"kernelsu|ksud|vermagic|kdp|rkp|defex\" | tail -80 > /data/local/tmp/samtimer/dmesg-lateload.log\n"
         "'\n"
@@ -3339,9 +3365,14 @@ static int umhpipe_main(unsigned char *raw)
                 if (!vok)
                     continue;
                 errno = 0;
-                rn = read(pf[0], &mval, sizeof(mval));
-                logf("[+] marker candidate %d read n=%zd val=%#llx\n",
-                     k, rn, mval);
+                {
+                    int fl = fcntl(pf[0], F_GETFL, 0);
+                    fcntl(pf[0], F_SETFL, fl | O_NONBLOCK);
+                    rn = read(pf[0], &mval, sizeof(mval));
+                    fcntl(pf[0], F_SETFL, fl);
+                }
+                logf("[+] marker candidate %d read n=%zd val=%#llx errno=%d\n",
+                     k, rn, mval, errno);
                 if (rn == 8 && mval == 0x1122334455667788ULL)
                 {
                     verified = pfn;

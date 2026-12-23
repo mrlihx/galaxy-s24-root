@@ -203,11 +203,11 @@ struct umh_subprocess_info
  * page.  read() then copies kernel memory to userspace, and a CAN_MERGE
  * write() merges into it.  Constants:
  *   ANON_PIPE_BUF_OPS_STATIC  anon_pipe_buf_ops link-time address
- *                             (readelf -sW vmlinux.elf, e1s build)
+ *                             (DZJ3/DZK2 vmlinux.elf)
  *   VMEMMAP_BASE              vmemmap region base (VA_BITS=39 layout,
  *                             same as the e3q 6.1.162-android14 build)
  *   STRUCT_PAGE_SIZE          sizeof(struct page) = 0x40
- *   MEMSTART_ADDR             physical DRAM base (Exynos 2400: 0x80000000);
+ *   MEMSTART_ADDR             physical DRAM base (Snapdragon 8 Gen 3: 0x80000000);
  *                             verified at runtime from /proc/iomem
  *   PIPE_INFO_BUF_OFF         pipe_inode_info::bufs
  *   PIPE_BUF_FAKE_OFF         where the fake pipe_buffer sits relative to
@@ -225,8 +225,7 @@ struct umh_subprocess_info
  * system_unbound_wq) are read through their linear-map alias, which needs
  * the physical load address of the (unslid) image; the KASLR slide is
  * added at use.  KERNEL_PHYS_LOAD is the boot loader's kernel load
- * address -- the same platform convention as the e3q 6.1.162-android14
- * build (0xa8000000).  If a device differs, the umh dry run finds the
+ * address -- validated on the DZJ3/DZK2 6.1.145 kernel images (0xa8000000).  If a device differs, the umh dry run finds the
  * right one from KERNEL_PHYS_CANDIDATES by read-only validation (the
  * wq pointer range check and pwq->wq match) before anything is written.
  */

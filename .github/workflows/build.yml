@@ -50,16 +50,37 @@ jobs:
           chmod +x native/build.sh
           cd native
           ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358" ./build.sh
-          cp libtimer_std.so libtimer_lspd.so ../app/src/main/jniLibs/arm64-v8a/
+          cp libtimer_std.so libtimer_lspd.so libtimer_std_dzj3.so libtimer_lspd_dzj3.so ../app/src/main/jniLibs/arm64-v8a/
+
+      - name: Decode signing keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "Missing repo secret RELEASE_KEYSTORE_BASE64"; exit 1
+          fi
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
 
       - name: Assemble APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        env:
+          RELEASE_STORE_FILE: ${{ runner.temp }}/release.keystore
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify release signature
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release.apk
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -E 'SHA-256|Signer #1 certificate DN'
 
       - name: Package
         run: |
           VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
-          NAME="GalaxyS24-DZK2-v${VER}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$NAME"
+          NAME="GalaxyS24-series-v${VER}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$NAME"
           echo "APK=$NAME" >> "$GITHUB_ENV"
           echo "built $NAME"
 
@@ -73,6 +94,8 @@ jobs:
       - name: Read tag notes
         if: startsWith(github.ref, 'refs/tags/')
         run: |
+          # checkout may leave no local tag ref; fetch the annotated tag first
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
           git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > tagmsg.txt
           head -n1 tagmsg.txt > title.txt
           tail -n +2 tagmsg.txt | sed '/./,$!d' > body.md

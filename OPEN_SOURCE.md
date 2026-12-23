@@ -1,6 +1,6 @@
 # 开源组件与鸣谢
 
-本 App（Galaxy S24U DZJ3）基于以下研究与开源项目。版权归各自作者所有。
+本 App（Galaxy S24 系列 DZK2 / DZJ3）基于以下研究与开源项目。版权归各自作者所有。
 
 ## 漏洞
 
@@ -11,7 +11,7 @@
 ## 利用链 / 引擎
 
 - **yoro1836/SamTimer** — https://github.com/yoro1836/SamTimer
-  - `app/src/main/cpp/timer.c`、`offsets.h` 的来源；本 App 的 DZJ3 定标基于它。
+  - `native/timer-dzj3-*.c`、`offsets.h` / `offsets_dzj3.h` 的来源；本 App 的 DZK2 / DZJ3 定标基于它。
   - License: MIT（以原仓库为准）。
 - **RiosWesley/SamTimer** — https://github.com/RiosWesley/SamTimer
   - APK 壳、Shizuku UserService、KDP-safe UMH / bind-mount late-load 流程参考。
@@ -33,7 +33,7 @@
 - **RikkaApps/Shizuku** — https://github.com/RikkaApps/Shizuku
   - shell uid UserService 执行框架。
   - License: Apache-2.0。
-- AndroidX / Jetpack Compose / WorkManager（Apache-2.0，Google）。
+- AndroidX / Jetpack Compose（Apache-2.0，Google）。
 
 ## 免责声明
 

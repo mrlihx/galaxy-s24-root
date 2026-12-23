@@ -1,3 +1,5 @@
+> **历史归档（不再维护）**：本文记录早期 v3.1 / SM-S9280 DZJ3 阶段的信息，不代表当前版本；当前说明见 [README.md](README.md) 与 [docs/SERIES_SUPPORT.md](docs/SERIES_SUPPORT.md)。
+
 # GitHub 上传指南（本机没有安装 Git）
 
 当前构建机上没有 `git` 命令，所以推荐直接用 GitHub 网页上传；以后装了 Git 也可以按下面的命令推送。

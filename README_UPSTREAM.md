@@ -1,3 +1,5 @@
+> **历史归档（不再维护）**：本文记录早期 v3.1 / SM-S9280 DZJ3 阶段的信息，不代表当前版本；当前说明见 [README.md](README.md) 与 [docs/SERIES_SUPPORT.md](docs/SERIES_SUPPORT.md)。
+
 # Galaxy S24U DZJ3 — 临时 Root（源码发布版，不含二进制/ksud）
 
 仅支持 **SM-S9280 国行（CHC）/ e3q / DZJ3**：

@@ -1,3 +1,5 @@
+> **历史归档（不再维护）**：本文记录早期 v3.1 / SM-S9280 DZJ3 阶段的信息，不代表当前版本；当前说明见 [README.md](README.md) 与 [docs/SERIES_SUPPORT.md](docs/SERIES_SUPPORT.md)。
+
 # 发布前须知（v3.1 / DZJ3 临时 Root）
 
 ## 1. 现在有没有别人适配 DZJ3？

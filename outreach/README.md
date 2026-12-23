@@ -1,3 +1,5 @@
+> **历史归档（不再维护）**：本文记录早期 v3.1 / SM-S9280 DZJ3 阶段的信息，不代表当前版本；当前说明见 [README.md](../README.md) 与 [docs/SERIES_SUPPORT.md](../docs/SERIES_SUPPORT.md)。
+
 # Outreach / 作者沟通草稿
 
 > 只使用公开渠道（GitHub Issues / PR / XDA 回帖），不要发垃圾信息。

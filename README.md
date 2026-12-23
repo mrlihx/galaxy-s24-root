@@ -1,17 +1,21 @@
-# Galaxy S24（SM-S9210 / e1q）临时 Root
+# 三星 Galaxy S24 系列临时 Root
+
+[![Build](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml)
+[![Version](https://img.shields.io/badge/version-3.3-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
 
 > 用 CVE-2026-98260（`posix-cpu-timers` 的 UAF）拿到一次性的 uid 0，
 > 再借这个身份把 KernelSU 的 LKM 挂进内核。重启即失效，不留任何持久化。
 
-*A one-shot, non-persistent root for Galaxy S24 (SM-S9210 / e1q), built on
-CVE-2026-98260 — a use-after-free in the POSIX CPU timer teardown path of
-`execve`. Verified on One UI 8.5 / kernel 6.1.145. Reboot restores the device.*
+*A one-shot, non-persistent root for Galaxy S24 series Snapdragon (pineapple)
+builds DZK2 / DZJ3, built on CVE-2026-98260 — a use-after-free in the POSIX CPU
+timer teardown path of `execve`. Verified on SM-S9210 / SM-S9280; reboot restores
+the device.*
 
 ---
 
 ## 这是什么
 
-三星国行 S24（`e1q`）在 Android 16 / One UI 8.5 上没有任何公开的 bootloader 解锁途径，
+三星国行 S24 系列（骁龙 8 Gen 3 / `pineapple`，设备代号 `e1q` / `e2q` / `e3q`）在 Android 16 / One UI 8.5 上没有任何公开的 bootloader 解锁途径，
 所以拿不到 Magisk 那种刷 boot 分区的 root。这个仓库走的是另一条路：先用一个内核漏洞
 把当前进程提成 uid 0，再用这个身份调用 `ksud late-load`，把 KernelSU 以可加载模块的
 形式塞进运行中的内核。
@@ -22,6 +26,31 @@ CVE-2026-98260 — a use-after-free in the POSIX CPU timer teardown path of
 它不是 Magisk 的替代品，也不解决 bootloader 锁。它只是让"我今天想装个 LSPosed 模块"
 这种需求不必等官方解锁。
 
+---
+
+## 支持范围
+
+**S24 系列固件并非通用同一份内核镜像，不能只按机型白名单放行。** 当前版本用
+`RootTargets.kt` 维护「设备 + 型号 + 内核构建」目标表，每个目标绑定独立编译的
+payload（锚点/结构偏移按该内核镜像定标）：
+
+| 目标 profile | 覆盖机型（设备代号） | 内核 / 构建 | 状态 | payload |
+|---|---|---|---|---|
+| `DZK2` | SM-S9210 S24（`e1q`） | `6.1.145-android14-11-3254743` / `DZK2` | 已真机验证（保留原基础版） | `libtimer_std.so` / `libtimer_lspd.so` |
+| `DZK2` | SM-S9280 S24 Ultra（`e3q`） | 同上 / `DZK2` | 静态定标一致，待真机复验 | 同上 |
+| `DZK2` | SM-S9260 S24+（`e2q`） | 同上 / `DZK2` | 同平台同构建复用，待真机验证 | 同上 |
+| `DZJ3` | SM-S9280 S24 Ultra（`e3q`） | `6.1.145-android14-11-3254743` / `DZJ3` | 已真机验证 | `libtimer_std_dzj3.so` / `libtimer_lspd_dzj3.so` |
+| `DZJ3` | SM-S9210 S24（`e1q`） | 同上 / `DZJ3` | 已真机验证（与 S9280 共用内核镜像） | 同上 |
+| `DZJ3` | SM-S9260 S24+（`e2q`） | 同上 / `DZJ3` | 同平台同构建复用，待真机验证 | 同上 |
+
+明确**不支持**的同系列版本（会给出具体原因并阻止执行，需各自独立定标）：
+
+- Exynos 2400 版 S24 / S24+（如 SM-S921B / SM-S921N / SM-S926B / SM-S926N，`e1s` / `e2s`）：平台与内核镜像不同；
+- S24 FE（SM-S721*，`r12s` / `essi`，Exynos 2400e，内核 `6.1.162-android14-11`）：独立内核镜像；
+- 其它地区/运营商/内核构建（如 Samsung 的 `6.1.162-34343818` EZIF/EZJ1/EZJB/EZK1、`6.1.145-33419968` DZF2/DZE2、`6.1.128` CZA1 等）：构建号/镜像不同，必须按各自 boot.img 重新定标并单独发布 payload；
+- 同一构建号被重编的内核（例如 EZK1 与 EZIF 同构建号但镜像不同）：不能复用旧载荷。
+
+完整的逐型号判断依据、限制和验证风险见 [docs/SERIES_SUPPORT.md](docs/SERIES_SUPPORT.md)。
 
 ## 验证环境
 
@@ -36,130 +65,58 @@ CVE-2026-98260 — a use-after-free in the POSIX CPU timer teardown path of
 
 ## 实测结果
 
+基础验证（3.2.5）：
+
 ```
 uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0
 kernelsu 212992 0 - Live 0x0000000000000000 (O)
 ```
 
-- KernelSU 用户态 `ksud`：**3.2.5-JamXisu**（versionCode `32525`），KMI `android14-6.1`
-- 模块形态：LKM，通过 `ksud late-load` 挂载
-- 实测固件 `S9210ZCS6DZK2`：点「立即 Root」到模块 Live 约 30 秒，首次尝试即成功，无 panic
-- 已知降级：RKP 拦下 `sys_call_table[42]` 直写后走 kprobe fallback，`syscall event hooks` 不可用
-- 重启后失效（临时 root），需重新执行
+### KernelSU 驱动版本实测
 
-## 适配新固件（DZK2）
+| 驱动选项 | 资产 / 版本 | 机型 / 固件 | 结果与备注 |
+|---|---|---|---|
+| **3.2.5**（默认） | `ksud-s25u-kdp`，versionCode `32525`，KMI `android14-6.1` | SM-S9210 / `S9210ZCS6DZK2` | 早期基础版实测；点「立即 Root」到模块 Live 约 8 秒，首次成功，无 panic；配套 KernelSU 3.2.5 管理器 |
+| **3.3.1 KDP** | `ksud-331-kdp`，`ksud 3.3.1 (uapi: 5)`，KMI `android14-6.1` | SM-S9210 / `S9210ZCS6DZK2` | `stock late-load` 返回 `late_rc=0 (stock 3.3.x module-stage)`；模块 `kernelsu ... Live`，`su` 返回 `uid=0 ... context=u:r:ksu:s0`，`/data/adb/ksud` 为 3.3.1 资产。首次运行曾卡在 marker 校验阻塞（已修为非阻塞读取 + 3.3.x stock 脚本 + 启动前清理旧标记），重启清场后第二次成功（约 25 秒内模块 Live）。 |
+| **3.3.2 KDP**（实验） | `ksud-332-kdp`，`ksud 3.3.2 (uapi: 7)`，versionCode `32767`，KMI `android14-6.1` | SM-S9210 / `S9210ZCS6DZK2` | `late_rc=0 (stock 3.3.x module-stage)`；模块 `kernelsu 262144 ... Live`；`su` 返回 `uid=0 ... context=u:r:ksu:s0`；官方 **KernelSU v3.3.2 管理器**显示 `工作中 [越狱模式]`、`版本 16-7`、`管理器 v3.3.2 (32767-7)`。首次运行因 exploit plant 失败（`status=42`）后自动重试，在 `rb_next()` 触发内核 Oops/panic 并自动重启；重启清场后第二次约 3 秒成功，无 panic，成功未重启 |
 
-`S9210ZCS6DZK2`（内核 `…-abS9210ZCS6DZK2`，安全补丁 2026-10-05）已重新定标。
-`.data` 里的静态符号和 BTF 结构体布局与 DZJ3 **完全一致**（逐字节比对过），
-只有 `.text` 前段新增约 0xBC 字节，导致 4 个代码地址整体位移：
-
-| 常量 | DZJ3 | DZK2 |
-|---|---|---|
-| `STATIC_TIMER_SITE` / `TIMER_SITE_LOW21` | `0x193464` | `0x193520` |
-| `CRED_SITE_STATIC` | `0xe509c` | `0xe5158` |
-| `TASK_SITE_STATIC` / `TASK_ALLOC_LOW21` | `0xac204` | `0xac27c` |
-| `UMH_EXEC_WORK_STATIC` | `0xd39cc` | `0xd3a88` |
-
-这四个都是 KASLR 侧信道锚点（例如 `do_timer_create+0x9a` 那条 `kmem_cache_alloc`
-的返回地址），用 `静态地址 + slide` 反推基址，再用 LOW21 做校验。
-
-`ksud` 内嵌的 `kernelsu.ko` 不用改：它的 vermagic 虽然写着 `abS9260ZCS6DZF2`
-（S24+ 的串），但内核 `same_magic()` 在模块带 `__versions` 段时只比对第一个空格之后的
-尾段，两边都是 ` SMP preempt mod_unload modversions aarch64`，可以直接 late-load。
-
-完整定标过程见 [docs/DZK2_CALIBRATION.md](docs/DZK2_CALIBRATION.md)，
-DZJ3 的见 [docs/DZJ3_CALIBRATION.md](docs/DZJ3_CALIBRATION.md)。
-
-> **注意：本分支的 App 现在只放行 DZK2。** `offsets.h` 里只有 DZK2 的锚点，
-> 再放行 DZJ3 就意味着拿错地址写指针，所以界面和 UserService 各做了一次
-> `uname -r` 整串比对，DZJ3 会被拦在提权之前并显示"系统版本不支持"。
-> 想在 DZJ3 上跑，把这四个常量换回上表的 DZJ3 值重编即可，不要靠改校验绕过。
-
-## 改动说明（相对上游）
-
-### 1. `native/build.sh`：`-shared` → `-pie -fPIE`（最关键）
-
-原脚本用 `-shared` 链接两个 payload，产出的是**共享库**：
-
-```
-e_type = ET_DYN,  e_entry = 0x0,  无 PT_INTERP
-```
-
-而 `RootService` 是 `ProcessBuilder(timerBin.absolutePath, "umhpipe")` 直接 exec 它，
-进程一跳进入口 0 就 `SIGSEGV`（`rc=139`），标准输出一条都没有。App 侧只是在
-300 秒里轮询 `/proc/modules`，最后报「结束码=4」。
-
-改成 PIE 后入口由 `crt1` 正常调用 `main()`：
-
-```
-ELF 64-bit LSB pie executable, ARM aarch64, interpreter /system/bin/linker64
-```
-
-### 2. 机型闸门：按内核构建号放行
-
-`MainActivity.kt` / `RootService.kt` 里的判定：
-
-```kotlin
-// 原：只认 e3q + SM-S9280 + INCREMENTAL 含 DZJ3
-if (Build.DEVICE != "e3q" || !Build.MODEL.contains("S9280") || target == null) …
-
-// 改：按内核构建号 + e1q/e2q/e3q，且同时接受 DZJ3 / DZK2
-private const val KERNEL_BUILD = "6.1.145-android14-11-3254743"
-private val SUPPORTED_DEVICES = setOf("e3q", "e1q", "e2q")
-```
-
-`System.getProperty("os.version")` 拿到的就是 `uname -r`，比 `INCREMENTAL` 可靠。
-
-### 3. 补齐运行时资产
-
-源码包里**不含** `ksud-s25u-kdp`、`uhexec`、`umh_action.sh`，staging 会直接
-`failed to stage embedded files`（结束码=1）。本仓库已把它们放进 `app/src/main/assets/`：
-
-| 资产 | 来源 | 校验 |
-|---|---|---|
-| `ksud-s25u-kdp` | [BuSung-dev/Root-My-Galaxy-Payloads](https://github.com/BuSung-dev/Root-My-Galaxy-Payloads) 的 `kernelsu/ksud-e3q-S9280ZCS6DZF2-kdp` | SHA-256 `1b92611de62035263f129636270deb9002de42e1d2329460342856243975015b`（与其 README 一致） |
-| `uhexec` | [NanoTurtle1145/root-my-s24](https://github.com/NanoTurtle1145/root-my-s24) `app/src/main/assets/samtimer/uhexec` | SHA-256 `0a9db96c…c5be0` |
-| `umh_action.sh` | 同上 | SHA-256 `32575e1e…2e99` |
-
-### 4. `timer-dzj3-apk.c`：umh publish 竞态重试
-
-`system_unbound_wq` 上经常有短命后台 work（tty hangup 之类）排队。原代码只采样一次：
-
-```c
-if (old_prev != worklist)
-    park_forever("umh worklist busy before publish");
-```
-
-真机上 3 秒内跑完前面所有阶段、SELinux 已写成 permissive，然后**几乎必撞**这一下，
-只能驻留等死。改成轮询等空窗：
-
-```c
-/* 每次最多 1000 次 × 200 µs（约 200 ms），最多 3 轮；
-   next 校验失败则回滚 prev，再来一次 */
-```
-
-改完第一次就打通了。补丁见 `patches/umh-publish-retry.diff`。
+- KernelSU 用户态 `ksud`：3.2.5 / 3.3.1 KDP / 3.3.2 KDP 可选，均为 LKM 经 `ksud late-load` 挂载。
+- 实测固件 `S9210ZCS6DZK2`：模块 Live 后重启即失效（临时 root），需重新执行。
+- 已知降级：RKP 拦下 `sys_call_table[42]` 直写后走 kprobe fallback，`syscall event hooks` 不可用。
+- 3.3.x late-load 失败可能触发内核 panic 并重启（曾观察到 `libtimer_std.so` 上下文 `Oops PC=rb_next+0x24/0x54`）；重启后再试即可。
 
 ## 构建
 
 ```bash
+export JAVA_HOME=/path/to/jdk-21
+export ANDROID_HOME=$HOME/Library/Android/sdk
 export ANDROID_NDK_HOME=$HOME/Library/Android/sdk/ndk/28.2.13676358
-(cd native && ./build.sh)                 # 生成 PIE 可执行 payload
-cp native/libtimer_std.so native/libtimer_lspd.so app/src/main/jniLibs/arm64-v8a/
-./gradlew :app:assembleDebug
+(cd native && ./build.sh)                 # 生成两套 PIE 可执行 payload
+cp native/libtimer_std.so native/libtimer_lspd.so \
+   native/libtimer_std_dzj3.so native/libtimer_lspd_dzj3.so \
+   app/src/main/jniLibs/arm64-v8a/
+./gradlew :app:assembleRelease
 ```
 
-提醒两点：源码仓库里的 `build.sh` 没有执行位，先 `chmod +x`；
-Gradle 8.13 不认 JDK 25（Android Studio 自带的 JBR），需要 JDK 17/21。
+App 内「运行设置 → KSU 内核驱动」可切换 3.2.5（默认，`ksud-s25u-kdp`）、3.3.1 KDP（`ksud-331-kdp`）与 3.3.2 KDP（`ksud-332-kdp`，均走 module stage）；3.3.1 / 3.3.2 分别需配官方 v3.3.1 / v3.3.2 管理器。
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`（debug 签名，需自行重签或用
-`adb install -r` 覆盖同名包）。
+提醒：Gradle 8.13 不认 JDK 25（Android Studio 自带的 JBR），需要 JDK 17/21。
+
+产物：`app/build/outputs/apk/release/app-release.apk`（R8 压缩/资源裁剪、仅 `arm64-v8a`、
+字体仅 `zh/ko`）。调试可用 `./gradlew :app:assembleDebug` 生成 `app/build/outputs/apk/debug/app-debug.apk`。
+
+Release 签名固定：本地读取项目根目录的 `keystore.properties`（已 gitignore，字段
+`storeFile` / `storePassword` / `keyAlias` / `keyPassword`），CI 从仓库 Secrets
+`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、
+`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 解码临时 keystore。本机与 GitHub Actions
+使用同一把私有 release 密钥签名，后续版本可直接覆盖安装；更换密钥或从旧 debug 签名切换时
+需卸载重装一次。
 
 ## 使用
 
 1. `adb install -r app-debug.apk`
 2. 打开 App，确认已连上 Shizuku（shell uid 2000）
-3. 点「开始」，等内核模块出现（通常 10–60 秒）
+3. 点「立即 Root」，等内核模块出现（通常 10–60 秒）
 4. 若要 LSPosed，点「手动软重启」
 
 ## 代价与边界
@@ -177,7 +134,8 @@ Gradle 8.13 不认 JDK 25（Android Studio 自带的 JBR），需要 JDK 17/21�
 
 ## 上游与致谢
 
-- 原仓库：[Reallyliked21/galaxy-s24u-dzj3-temp-root](https://github.com/Reallyliked21/galaxy-s24u-dzj3-temp-root)（`v3.1-source`）
+- 原仓库：[Reallyliked21/galaxy-s24u-dzj3-temp-root](https://github.com/Reallyliked21/galaxy-s24u-dzj3-temp-root)
+- 同源参考：[NanoTurtle1145/root-my-s24](https://github.com/NanoTurtle1145/root-my-s24)
 - 漏洞研究：Hyunwoo Kim (@v4bel) / V4bel/InfinityCore — CVE-2026-98260 `posix-cpu-timers` UAF
 - 利用引擎：yoro1836/SamTimer — `timer.c` / `offsets.h`（MIT）
 - UMH 流程 / Shizuku UserService：RiosWesley/SamTimer（MIT）
