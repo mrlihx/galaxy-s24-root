@@ -1,7 +1,7 @@
 # 三星 Galaxy S24 系列临时 Root
 
 [![Build](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-3.3-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
+[![Version](https://img.shields.io/badge/version-3.3.0-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
 
 > 用 CVE-2026-98260（`posix-cpu-timers` 的 UAF）拿到一次性的 uid 0，
 > 再借这个身份把 KernelSU 的 LKM 挂进内核。重启即失效，不留任何持久化。
@@ -118,6 +118,8 @@ Release 签名固定：本地读取项目根目录的 `keystore.properties`（�
 2. 打开 App，确认已连上 Shizuku（shell uid 2000）
 3. 点「立即 Root」，等内核模块出现（通常 10–60 秒）
 4. 若要 LSPosed，点「手动软重启」
+5. App 启动后会在「关于」页顶部自动检查 GitHub Releases 更新，展示更新说明；
+   发现新版本时可跳转浏览器打开发布页面下载 APK
 
 ## 代价与边界
 

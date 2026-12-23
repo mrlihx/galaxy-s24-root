@@ -69,6 +69,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.roottimer.app.R
+import com.roottimer.app.UpdateInfo
+import com.roottimer.app.UpdateUiState
 
 /**
  * Dark, monochrome control console for Galaxy S24 temporary root.
@@ -96,6 +98,8 @@ fun RootScreen(
     moduleMode: Boolean,
     autoSoftReboot: Boolean,
     ksuVersion: String,
+    appVersion: String,
+    updateState: UpdateUiState,
     targetLabel: String,
     logs: List<String>,
     onRun: () -> Unit,
@@ -112,6 +116,8 @@ fun RootScreen(
     onOpenManager325: () -> Unit,
     onOpenManager331: () -> Unit,
     onOpenManager332: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
 
@@ -157,6 +163,10 @@ fun RootScreen(
                     )
                     1 -> LogPage(logs = logs, onExportLogs = onExportLogs, onClearLogs = onClearLogs)
                     else -> AboutPage(
+                        appVersion = appVersion,
+                        updateState = updateState,
+                        onCheckUpdate = onCheckUpdate,
+                        onOpenUpdate = onOpenUpdate,
                         onOpenRepo = onOpenRepo,
                         onOpenManager325 = onOpenManager325,
                         onOpenManager331 = onOpenManager331,
@@ -1054,6 +1064,10 @@ private fun SmallActionButton(
 
 @Composable
 private fun AboutPage(
+    appVersion: String,
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onOpenRepo: () -> Unit,
     onOpenManager325: () -> Unit,
     onOpenManager331: () -> Unit,
@@ -1080,6 +1094,14 @@ private fun AboutPage(
         )
 
         Spacer(Modifier.height(16.dp))
+        UpdateCard(
+            appVersion = appVersion,
+            state = updateState,
+            onCheck = onCheckUpdate,
+            onOpenUpdate = onOpenUpdate,
+        )
+
+        Spacer(Modifier.height(14.dp))
         RepoLinkCard(onClick = onOpenRepo)
 
         Spacer(Modifier.height(14.dp))
@@ -1249,6 +1271,209 @@ private fun ManagerDownloadButton(
             contentDescription = "下载管理器",
             tint = Accent,
             modifier = Modifier.size(17.dp),
+        )
+    }
+}
+
+@Composable
+private fun UpdateCard(
+    appVersion: String,
+    state: UpdateUiState,
+    onCheck: () -> Unit,
+    onOpenUpdate: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = CardBg,
+        border = BorderStroke(1.dp, BorderColor),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.update_title),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        stringResource(R.string.update_subtitle_fmt, appVersion),
+                        fontSize = 10.sp,
+                        color = TextSecondary,
+                    )
+                }
+                if (state is UpdateUiState.Checking) {
+                    Spacer(Modifier.width(8.dp))
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Accent,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            when (state) {
+                UpdateUiState.Idle -> {
+                    Text(
+                        stringResource(R.string.update_idle),
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = TextSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SmallActionButton(
+                        icon = Icons.Rounded.Refresh,
+                        label = stringResource(R.string.update_check),
+                        onClick = onCheck,
+                    )
+                }
+                UpdateUiState.Checking -> {
+                    Text(
+                        stringResource(R.string.update_checking),
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                    )
+                }
+                is UpdateUiState.UpToDate -> {
+                    Text(
+                        stringResource(R.string.update_up_to_date),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Accent,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SmallActionButton(
+                        icon = Icons.Rounded.Refresh,
+                        label = stringResource(R.string.update_recheck),
+                        onClick = onCheck,
+                    )
+                }
+                is UpdateUiState.Available -> {
+                    UpdateAvailableContent(
+                        info = state.info,
+                        onOpenUpdate = onOpenUpdate,
+                        onCheck = onCheck,
+                    )
+                }
+                is UpdateUiState.Error -> {
+                    Text(
+                        state.message,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = Danger,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SmallActionButton(
+                        icon = Icons.Rounded.Refresh,
+                        label = stringResource(R.string.update_recheck),
+                        onClick = onCheck,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableContent(
+    info: UpdateInfo,
+    onOpenUpdate: () -> Unit,
+    onCheck: () -> Unit,
+) {
+    Text(
+        stringResource(R.string.update_available_fmt, info.version),
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Accent,
+    )
+    Spacer(Modifier.height(10.dp))
+    Text(
+        stringResource(R.string.update_notes_title),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = TextPrimary,
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+        info.notes.ifBlank { stringResource(R.string.update_notes_empty) },
+        fontSize = 11.sp,
+        lineHeight = 17.sp,
+        color = TextSecondary,
+    )
+    Spacer(Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UpdateReleaseButton(
+            label = stringResource(R.string.update_open_release),
+            onClick = onOpenUpdate,
+            modifier = Modifier.weight(1f),
+        )
+        SmallActionButton(
+            icon = Icons.Rounded.Refresh,
+            label = stringResource(R.string.update_recheck),
+            onClick = onCheck,
+        )
+    }
+}
+
+@Composable
+private fun UpdateReleaseButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.98f else 1f, label = "updateBtnScale")
+    Row(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(13.dp))
+            .background(AccentSoft)
+            .border(1.dp, Accent.copy(alpha = 0.28f), RoundedCornerShape(13.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.OpenInNew,
+            contentDescription = null,
+            tint = Accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

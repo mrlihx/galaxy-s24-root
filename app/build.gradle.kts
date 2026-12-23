@@ -29,8 +29,8 @@ android {
         applicationId = "com.roottimer.app"
         minSdk = 31
         targetSdk = 34
-        versionCode = 20
-        versionName = "3.3"
+        versionCode = 21
+        versionName = "3.3.0"
 
         ndk {
             abiFilters += "arm64-v8a"

@@ -80,9 +80,11 @@ jobs:
         run: |
           VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
           NAME="GalaxyS24-series-v${VER}.apk"
+          TITLE="GalaxyS24-Root-v${VER}"
           cp app/build/outputs/apk/release/app-release.apk "$NAME"
           echo "APK=$NAME" >> "$GITHUB_ENV"
-          echo "built $NAME"
+          echo "TITLE=$TITLE" >> "$GITHUB_ENV"
+          echo "built $NAME (release title: $TITLE)"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -90,16 +92,14 @@ jobs:
           path: ${{ env.APK }}
           retention-days: 14
 
-      # release 标题取 tag 注释的第一行，正文取其余部分
+      # 发行版标题统一为 GalaxyS24-Root-v<versionName>；正文取 tag 注释（去掉首行标题）
       - name: Read tag notes
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           # checkout may leave no local tag ref; fetch the annotated tag first
           git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
           git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > tagmsg.txt
-          head -n1 tagmsg.txt > title.txt
           tail -n +2 tagmsg.txt | sed '/./,$!d' > body.md
-          echo "TITLE=$(cat title.txt)" >> "$GITHUB_ENV"
 
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')

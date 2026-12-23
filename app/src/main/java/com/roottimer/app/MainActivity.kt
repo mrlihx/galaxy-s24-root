@@ -42,6 +42,7 @@ import com.roottimer.app.ui.Warn
 import com.roottimer.app.ui.applyRootTheme
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -80,6 +81,12 @@ class MainActivity : ComponentActivity() {
     private val logs = mutableStateListOf<String>()
     private val logFileLock = Any()
     private var logFile: File? = null
+
+    private var appVersionName by mutableStateOf("")
+    private var updateState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
+    private val updateExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "update-check").apply { isDaemon = true }
+    }
 
     private var boundService: IRootService? = null
     private var serviceBinder: IBinder? = null
@@ -353,6 +360,9 @@ class MainActivity : ComponentActivity() {
             .getString(Prefs.KSU_DRIVER, RootService.DRIVER_325)
             ?.takeIf { it == RootService.DRIVER_331 || it == RootService.DRIVER_332 }
             ?: RootService.DRIVER_325
+        appVersionName = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "?"
 
         if (!deviceSupported) {
             rootLabel = getString(R.string.root_unsupported)
@@ -404,6 +414,8 @@ class MainActivity : ComponentActivity() {
                     targetLabel = deviceTarget ?: "不支持",
                     autoSoftReboot = autoSoftReboot,
                     ksuVersion = ksuVersion,
+                    appVersion = appVersionName,
+                    updateState = updateState,
                     logs = logs,
                     onRun = { showRunConfirm = true },
                     onModuleToggle = { checked ->
@@ -445,6 +457,8 @@ class MainActivity : ComponentActivity() {
                     onOpenManager325 = { openUrl(getString(R.string.manager_url)) },
                     onOpenManager331 = { openUrl(getString(R.string.manager_url_331)) },
                     onOpenManager332 = { openUrl(getString(R.string.manager_url_332)) },
+                    onCheckUpdate = { checkForUpdates() },
+                    onOpenUpdate = { openUpdateDownload() },
                 )
 
                 if (showRunConfirm) {
@@ -639,10 +653,60 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var autoUpdateCheckStarted = false
+
     override fun onResume() {
         super.onResume()
+        if (!autoUpdateCheckStarted) {
+            autoUpdateCheckStarted = true
+            checkForUpdates()
+        }
         main.post { refreshShizukuState() }
         main.post(badgePoller)
+    }
+
+    private fun checkForUpdates() {
+        if (isFinishing || isDestroyed) return
+        if (updateState is UpdateUiState.Checking) return
+        val currentVersion = appVersionName
+        if (currentVersion.isBlank()) return
+        updateState = UpdateUiState.Checking
+        updateExecutor.execute {
+            val result = runCatching { UpdateChecker.check(currentVersion) }
+                .getOrElse { UpdateCheckResult.Failed(UpdateErrorKind.UNKNOWN, it.message) }
+            if (isFinishing || isDestroyed) return@execute
+            main.post {
+                if (!isFinishing && !isDestroyed) {
+                    updateState = when (result) {
+                        is UpdateCheckResult.UpToDate -> UpdateUiState.UpToDate(
+                            currentVersion = result.currentVersion,
+                            latestVersion = result.latestVersion,
+                        )
+                        is UpdateCheckResult.Available -> UpdateUiState.Available(result.info)
+                        is UpdateCheckResult.Failed -> UpdateUiState.Error(
+                            updateErrorMessage(result)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateErrorMessage(failed: UpdateCheckResult.Failed): String = when (failed.kind) {
+        UpdateErrorKind.NETWORK -> getString(R.string.update_error_network)
+        UpdateErrorKind.RATE_LIMIT -> getString(R.string.update_error_rate_limit)
+        UpdateErrorKind.HTTP -> getString(R.string.update_error_http, failed.detail ?: "")
+        UpdateErrorKind.PARSE -> getString(R.string.update_error_parse)
+        UpdateErrorKind.UNSUPPORTED_VERSION -> getString(R.string.update_error_version)
+        UpdateErrorKind.UNKNOWN -> getString(R.string.update_error_unknown)
+    }
+
+    private fun openUpdateDownload() {
+        val info = (updateState as? UpdateUiState.Available)?.info ?: return
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl))) }
+            .onFailure {
+                updateState = UpdateUiState.Error(getString(R.string.update_error_open_browser))
+            }
     }
 
     override fun onPause() {
@@ -652,6 +716,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        updateExecutor.shutdownNow()
         main.removeCallbacks(bindTimeout)
         runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
