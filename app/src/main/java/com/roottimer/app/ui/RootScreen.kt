@@ -1154,7 +1154,7 @@ private fun AboutPage(
                 CreditLine("KDP ksud / 流程", "BuSung-dev/Root-My-Galaxy-Payloads、NanoTurtle1145/root-my-s24 — 3.2.5 / 3.3.1 / 3.3.2 KDP ksud 资产")
                 CreditLine("KernelSU", "tiann/KernelSU（GPL-3.0）")
                 CreditLine("Shizuku", "RikkaApps/Shizuku（Apache-2.0）")
-                CreditLine("DZK2 / DZJ3 适配 / App", "本项目（Galaxy S24 系列 · DZK2 / DZJ3 定标）——仅基于上述开源，未获原作者官方背书")
+                CreditLine("DZK2 / DZJ3 / EZK5 适配 / App", "本项目（Galaxy S24 系列 · DZK2 / DZJ3 / EZK5 定标）——仅基于上述开源，未获原作者官方背书")
             }
         }
 

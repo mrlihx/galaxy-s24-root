@@ -59,10 +59,14 @@ data class S24Variant(
 object RootTargets {
     const val KERNEL_BUILD = "6.1.145-android14-11-3254743"
 
+    const val KERNEL_BUILD_EZK5 = "6.1.162-android14-11-3610365"
+
     const val PAYLOAD_STD_DZK2 = "libtimer_std.so"
     const val PAYLOAD_LSPD_DZK2 = "libtimer_lspd.so"
     const val PAYLOAD_STD_DZJ3 = "libtimer_std_dzj3.so"
     const val PAYLOAD_LSPD_DZJ3 = "libtimer_lspd_dzj3.so"
+    const val PAYLOAD_STD_EZK5 = "libtimer_std_ezk5.so"
+    const val PAYLOAD_LSPD_EZK5 = "libtimer_lspd_ezk5.so"
 
     private fun models(device: String, vararg rows: Pair<String, Pair<TargetVerification, String>>) =
         device to rows.map { (model, meta) -> ModelSupport(model, meta.first, meta.second) }
@@ -108,7 +112,31 @@ object RootTargets {
         notes = "offsets from docs/DZJ3_CALIBRATION.md; DZJ3 differs from DZK2 only at 4 text sites",
     )
 
-    val PROFILES: List<TargetProfile> = listOf(DZK2, DZJ3)
+    /**
+     * EZK5: One UI 9 / Android 17, calibrated from S9210ZCU6EZK5 boot.img
+     * (6.1.162-android14-11-3610365). CVE-2026-98260 is still present but the
+     * kernel offsets differ from DZK2/DZJ3 (own payloads). S9210ZCU6EZK5 is
+     * device-tested with all three KernelSU drivers (3.2.5 / 3.3.1 / 3.3.2).
+     * S9260ZCU6EZK5 / S9280ZCU6EZK5 boot.img were cross-checked: same
+     * symbol addresses, BTF layouts and exploit call sites (only a few
+     * unused .rodata strings shift), so the same payload covers them.
+     */
+    val EZK5 = TargetProfile(
+        id = "EZK5",
+        displayName = "S24 系列 · 骁龙 8 Gen 3 · EZK5",
+        kernelBase = KERNEL_BUILD_EZK5,
+        buildCode = "EZK5",
+        deviceModels = mapOf(
+            models("e1q", "SM-S9210" to (TargetVerification.VERIFIED to "S9210ZCU6EZK5 真机实测通过（KSU 3.2.5 / 3.3.1 / 3.3.2）")),
+            models("e2q", "SM-S9260" to (TargetVerification.CALIBRATED to "S9260ZCU6EZK5 静态定标与 S9210 一致（仅 7 个未使用 .rodata 符号位移），待真机复验")),
+            models("e3q", "SM-S9280" to (TargetVerification.CALIBRATED to "S9280ZCU6EZK5 静态定标与 S9210 一致（仅 4 个未使用 .rodata 符号位移），待真机复验")),
+        ),
+        stdPayload = PAYLOAD_STD_EZK5,
+        lspdPayload = PAYLOAD_LSPD_EZK5,
+        notes = "offsets calibrated from S9210ZCU6EZK5 boot.img (6.1.162); device-tested with KSU 3.2.5/3.3.1/3.3.2",
+    )
+
+    val PROFILES: List<TargetProfile> = listOf(DZK2, DZJ3, EZK5)
 
     private val PINEAPPLE_DEVICES = setOf("e1q", "e2q", "e3q")
     private val EXYNOS_2400_DEVICES = setOf("e1s", "e2s")
@@ -204,14 +232,26 @@ object RootTargets {
         if (release.isBlank()) {
             return TargetGate.block("无法读取内核版本（uname -r 为空）")
         }
-        val basePrefix = "$KERNEL_BUILD-ab"
-        if (!release.startsWith(basePrefix)) {
+        val buildCode = (if (incremental.isNotEmpty()) incremental else release).takeLast(4)
+        val profileByCode = PROFILES.firstOrNull { it.buildCode == buildCode }
+        // Resolve the calibrated kernel baseline from the profile matched by
+        // build code, or (when the build code is unknown) from the uname
+        // prefix so mismatched uname/incremental pairs still report the
+        // uname-vs-incremental mismatch instead of a generic block.
+        val kernelBase = profileByCode?.kernelBase
+            ?: PROFILES.firstOrNull { release.startsWith("${it.kernelBase}-ab") }?.kernelBase
+            ?: return TargetGate.block(
+                "内核未适配：$release\n当前载荷仅定标于 ${
+                    PROFILES.map { it.kernelBase }.distinct().joinToString(" / ")
+                } 系列；其他内核版本需重新定标"
+            )
+        if (!release.startsWith("$kernelBase-ab")) {
             return TargetGate.block(
-                "内核未适配：$release\n当前载荷仅定标于 $KERNEL_BUILD 系列；其他内核版本需重新定标"
+                "内核未适配：$release\n当前载荷仅定标于 $kernelBase 系列；其他内核版本需重新定标"
             )
         }
         if (incremental.isNotEmpty()) {
-            val expected = "$KERNEL_BUILD-ab$incremental"
+            val expected = "$kernelBase-ab$incremental"
             if (release != expected) {
                 return TargetGate.block(
                     "内核与系统固件不匹配：uname=$release，系统版本=$incremental；已阻止执行"
@@ -225,8 +265,7 @@ object RootTargets {
             }
         }
 
-        val buildCode = (if (incremental.isNotEmpty()) incremental else release).takeLast(4)
-        val profile = PROFILES.firstOrNull { it.buildCode == buildCode }
+        val profile = profileByCode
             ?: return TargetGate.block(
                 "固件未定标：$buildCode（当前已定标构建：${PROFILES.joinToString(" / ") { it.buildCode }}）\n" +
                     "请勿套用其他构建的载荷，需针对该内核镜像重新定标"

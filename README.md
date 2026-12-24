@@ -1,13 +1,13 @@
 # 三星 Galaxy S24 系列临时 Root
 
 [![Build](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-3.3.0-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
+[![Version](https://img.shields.io/badge/version-3.3.1-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
 
 > 用 CVE-2026-98260（`posix-cpu-timers` 的 UAF）拿到一次性的 uid 0，
 > 再借这个身份把 KernelSU 的 LKM 挂进内核。重启即失效，不留任何持久化。
 
 *A one-shot, non-persistent root for Galaxy S24 series Snapdragon (pineapple)
-builds DZK2 / DZJ3, built on CVE-2026-98260 — a use-after-free in the POSIX CPU
+builds DZK2 / DZJ3 / EZK5, built on CVE-2026-98260 — a use-after-free in the POSIX CPU
 timer teardown path of `execve`. Verified on SM-S9210 / SM-S9280; reboot restores
 the device.*
 
@@ -15,16 +15,12 @@ the device.*
 
 ## 这是什么
 
-三星国行 S24 系列（骁龙 8 Gen 3 / `pineapple`，设备代号 `e1q` / `e2q` / `e3q`）在 Android 16 / One UI 8.5 上没有任何公开的 bootloader 解锁途径，
-所以拿不到 Magisk 那种刷 boot 分区的 root。这个仓库走的是另一条路：先用一个内核漏洞
-把当前进程提成 uid 0，再用这个身份调用 `ksud late-load`，把 KernelSU 以可加载模块的
-形式塞进运行中的内核。
+> **不刷机、不持久化**：用一次内核漏洞拿到 uid 0，把 KernelSU 以 LKM 形式挂进运行中的内核。
 
-结果是一个**活的 KernelSU**（`u:r:ksu:s0`、模块可加载、LSPosed 可用），
-代价是它只活到下一次重启——所有状态都在内存里，`/data` 上不落任何东西。
-
-它不是 Magisk 的替代品，也不解决 bootloader 锁。它只是让"我今天想装个 LSPosed 模块"
-这种需求不必等官方解锁。
+- **背景**：三星国行 S24 系列（骁龙 8 Gen 3 / `pineapple`，`e1q` / `e2q` / `e3q`）在 Android 16 / One UI 8.5 与 Android 17 / One UI 9 上都没有公开的 bootloader 解锁途径，无法使用 Magisk 刷入 boot 分区。
+- **做法**：利用 CVE-2026-98260（`posix-cpu-timers` 的 UAF）将当前进程提权为 uid 0，再执行 `ksud late-load`，把 KernelSU 作为可加载内核模块注入当前内核。
+- **结果**：得到一个**活的 KernelSU**（`u:r:ksu:s0`、模块可加载、LSPosed 可用）；所有状态只驻留在内存中，重启即恢复原状，`/data` 不留任何持久化内容。
+- **边界**：它不是 Magisk 的替代品，也不解除 bootloader 锁；只适合“今天想临时装个 LSPosed 模块”这类需求。
 
 ---
 
@@ -34,14 +30,13 @@ the device.*
 `RootTargets.kt` 维护「设备 + 型号 + 内核构建」目标表，每个目标绑定独立编译的
 payload（锚点/结构偏移按该内核镜像定标）：
 
-| 目标 profile | 覆盖机型（设备代号） | 内核 / 构建 | 状态 | payload |
-|---|---|---|---|---|
-| `DZK2` | SM-S9210 S24（`e1q`） | `6.1.145-android14-11-3254743` / `DZK2` | 已真机验证（保留原基础版） | `libtimer_std.so` / `libtimer_lspd.so` |
-| `DZK2` | SM-S9280 S24 Ultra（`e3q`） | 同上 / `DZK2` | 静态定标一致，待真机复验 | 同上 |
-| `DZK2` | SM-S9260 S24+（`e2q`） | 同上 / `DZK2` | 同平台同构建复用，待真机验证 | 同上 |
-| `DZJ3` | SM-S9280 S24 Ultra（`e3q`） | `6.1.145-android14-11-3254743` / `DZJ3` | 已真机验证 | `libtimer_std_dzj3.so` / `libtimer_lspd_dzj3.so` |
-| `DZJ3` | SM-S9210 S24（`e1q`） | 同上 / `DZJ3` | 已真机验证（与 S9280 共用内核镜像） | 同上 |
-| `DZJ3` | SM-S9260 S24+（`e2q`） | 同上 / `DZJ3` | 同平台同构建复用，待真机验证 | 同上 |
+| 目标 | 内核基线 / 构建 | payload | 覆盖机型与验证状态 |
+|---|---|---|---|
+| `DZK2` | `6.1.145-android14-11-3254743` / `DZK2` | `libtimer_std.so` / `libtimer_lspd.so` | SM-S9210 S24（`e1q`）✅ 已真机验证（原基础版）<br>SM-S9280 S24 Ultra（`e3q`）⚠️ 静态定标一致，待真机复验<br>SM-S9260 S24+（`e2q`）⚠️ 同平台同构建复用，待真机验证 |
+| `DZJ3` | `6.1.145-android14-11-3254743` / `DZJ3` | `libtimer_std_dzj3.so` / `libtimer_lspd_dzj3.so` | SM-S9210 S24（`e1q`）✅ 已真机验证<br>SM-S9280 S24 Ultra（`e3q`）✅ 已真机验证<br>SM-S9260 S24+（`e2q`）⚠️ 同平台同构建复用，待真机验证 |
+| `EZK5` | `6.1.162-android14-11-3610365` / `EZK5`（One UI 9 / Android 17） | `libtimer_std_ezk5.so` / `libtimer_lspd_ezk5.so` | SM-S9210 S24（`e1q`）✅ 已真机验证（KSU 3.2.5 / 3.3.1 / 3.3.2）<br>SM-S9260 S24+（`e2q`）⚠️ 静态定标一致，待真机复验<br>SM-S9280 S24 Ultra（`e3q`）⚠️ 静态定标一致，待真机复验 |
+
+> ✅ 已真机验证 · ⚠️ 已定标/同平台复用，待真机复验
 
 明确**不支持**的同系列版本（会给出具体原因并阻止执行，需各自独立定标）：
 
@@ -54,34 +49,32 @@ payload（锚点/结构偏移按该内核镜像定标）：
 
 ## 验证环境
 
-| 项 | 值 |
+| 项目 | 内容 |
 |---|---|
-| 机型 | Samsung Galaxy S24（SM-S9210，`device=e1q`，`product=e1qzcx`） |
-| 系统 | Android 16 / One UI 8.5，编译编号 `BP4A.251205.006.S9210ZCS6DZK2` |
-| 内核 | `6.1.145-android14-11-3254743-abS9210ZCS6DZK2` |
-| 基带（CP） | `S9210ZCS6DZK1` |
-| 安全补丁 | 2026-10-05 |
-| 平台 | `pineapple`（sm8650） |
+| 验证机型 | Samsung Galaxy S24（SM-S9210 · `e1q` · `e1qzcx`） |
+| SoC 平台 | Snapdragon 8 Gen 3（`pineapple` / `sm8650`） |
+| 已验证系统 | **Android 16 / One UI 8.5** · `S9210ZCS6DZK2`（安全补丁 `2026-10-05`，CP `S9210ZCS6DZK1`）<br>**Android 17 / One UI 9** · `S9210ZCU6EZK5` |
+| 已验证内核 | `6.1.145-android14-11-3254743-abS9210ZCS6DZK2`<br>`6.1.162-android14-11-3610365-abS9210ZCU6EZK5` |
 
 ## 实测结果
 
-基础验证（3.2.5）：
-
-```
+```text
 uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0
 kernelsu 212992 0 - Live 0x0000000000000000 (O)
 ```
 
 ### KernelSU 驱动版本实测
 
-| 驱动选项 | 资产 / 版本 | 机型 / 固件 | 结果与备注 |
+| 驱动 | 资产 / 版本 | 管理器 | SM-S9210 实测记录 |
 |---|---|---|---|
-| **3.2.5**（默认） | `ksud-s25u-kdp`，versionCode `32525`，KMI `android14-6.1` | SM-S9210 / `S9210ZCS6DZK2` | 早期基础版实测；点「立即 Root」到模块 Live 约 8 秒，首次成功，无 panic；配套 KernelSU 3.2.5 管理器 |
-| **3.3.1 KDP** | `ksud-331-kdp`，`ksud 3.3.1 (uapi: 5)`，KMI `android14-6.1` | SM-S9210 / `S9210ZCS6DZK2` | `stock late-load` 返回 `late_rc=0 (stock 3.3.x module-stage)`；模块 `kernelsu ... Live`，`su` 返回 `uid=0 ... context=u:r:ksu:s0`，`/data/adb/ksud` 为 3.3.1 资产。首次运行曾卡在 marker 校验阻塞（已修为非阻塞读取 + 3.3.x stock 脚本 + 启动前清理旧标记），重启清场后第二次成功（约 25 秒内模块 Live）。 |
-| **3.3.2 KDP**（实验） | `ksud-332-kdp`，`ksud 3.3.2 (uapi: 7)`，versionCode `32767`，KMI `android14-6.1` | SM-S9210 / `S9210ZCS6DZK2` | `late_rc=0 (stock 3.3.x module-stage)`；模块 `kernelsu 262144 ... Live`；`su` 返回 `uid=0 ... context=u:r:ksu:s0`；官方 **KernelSU v3.3.2 管理器**显示 `工作中 [越狱模式]`、`版本 16-7`、`管理器 v3.3.2 (32767-7)`。首次运行因 exploit plant 失败（`status=42`）后自动重试，在 `rb_next()` 触发内核 Oops/panic 并自动重启；重启清场后第二次约 3 秒成功，无 panic，成功未重启 |
+| **3.2.5**（默认） | `ksud-s25u-kdp` · `32525` · KMI `android14-6.1` | v3.2.5 | `DZK2`：约 8 秒首轮成功，无 panic<br>`EZK5`：**3.564 s** 到 `KSU_LOADED`（`KERNELSU_LIVE` 3.565 s） |
+| **3.3.1 KDP** | `ksud-331-kdp` · `3.3.1 (uapi 5)` · KMI `android14-6.1` | v3.3.1 | `DZK2`：修复 marker 阻塞后第二次成功（约 25 秒）<br>`EZK5`：**3.607 s**（`KERNELSU_LIVE` 3.608 s） |
+| **3.3.2 KDP**（实验） | `ksud-332-kdp` · `3.3.2 (uapi 7)` · `32767` · KMI `android14-6.1` | v3.3.2 | `DZK2`：首次 plant 失败，重试触发 panic 重启；清场后第二次约 3 秒成功<br>`EZK5`：**3.498 s**（`KERNELSU_LIVE` 3.498 s） |
 
-- KernelSU 用户态 `ksud`：3.2.5 / 3.3.1 KDP / 3.3.2 KDP 可选，均为 LKM 经 `ksud late-load` 挂载。
-- 实测固件 `S9210ZCS6DZK2`：模块 Live 后重启即失效（临时 root），需重新执行。
+> EZK5 测试条件：标准模式、关闭自动软重启；三版驱动均首轮成功、无 panic，`结束码=0`。3.3.1 / 3.3.2 手动软重启后模块仍为 `Live`。
+
+- KernelSU 用户态 `ksud`：3.2.5 / 3.3.1 KDP / 3.3.2 KDP 可选，均通过 `ksud late-load` 加载 LKM；3.3.1 / 3.3.2 需配合对应版本管理器。
+- 实测固件 `S9210ZCS6DZK2` / `S9210ZCU6EZK5`：模块 Live 后重启即失效（临时 root），需重新执行。
 - 已知降级：RKP 拦下 `sys_call_table[42]` 直写后走 kprobe fallback，`syscall event hooks` 不可用。
 - 3.3.x late-load 失败可能触发内核 panic 并重启（曾观察到 `libtimer_std.so` 上下文 `Oops PC=rb_next+0x24/0x54`）；重启后再试即可。
 
@@ -91,10 +84,8 @@ kernelsu 212992 0 - Live 0x0000000000000000 (O)
 export JAVA_HOME=/path/to/jdk-21
 export ANDROID_HOME=$HOME/Library/Android/sdk
 export ANDROID_NDK_HOME=$HOME/Library/Android/sdk/ndk/28.2.13676358
-(cd native && ./build.sh)                 # 生成两套 PIE 可执行 payload
-cp native/libtimer_std.so native/libtimer_lspd.so \
-   native/libtimer_std_dzj3.so native/libtimer_lspd_dzj3.so \
-   app/src/main/jniLibs/arm64-v8a/
+(cd native && ./build.sh)                 # 生成三套 PIE 可执行 payload（DZK2 / DZJ3 / EZK5）
+cp native/libtimer_*.so app/src/main/jniLibs/arm64-v8a/
 ./gradlew :app:assembleRelease
 ```
 

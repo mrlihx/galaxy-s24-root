@@ -50,7 +50,8 @@ jobs:
           chmod +x native/build.sh
           cd native
           ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358" ./build.sh
-          cp libtimer_std.so libtimer_lspd.so libtimer_std_dzj3.so libtimer_lspd_dzj3.so ../app/src/main/jniLibs/arm64-v8a/
+          cp libtimer_std.so libtimer_lspd.so libtimer_std_dzj3.so libtimer_lspd_dzj3.so \
+             libtimer_std_ezk5.so libtimer_lspd_ezk5.so ../app/src/main/jniLibs/arm64-v8a/
 
       - name: Decode signing keystore
         env:

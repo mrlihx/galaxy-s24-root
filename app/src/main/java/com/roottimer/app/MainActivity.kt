@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 内核校验入口统一放在 [RootTargets]：每个固件构建只放行已按该内核镜像
- * 定标的 payload（当前 DZK2 / DZJ3）。不按系列名或机型名放行，避免把
+ * 定标的 payload（当前 DZK2 / DZJ3 / EZK5）。不按系列名或机型名放行，避免把
  * 另一份内核的静态地址/结构偏移套上去导致 panic。
  */
 private fun checkKernel(): TargetGate = RootTargets.current()
