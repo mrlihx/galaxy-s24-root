@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import java.io.File
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -20,8 +19,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class RootService(private val context: Context) : IRootService.Stub() {
 
     private val running = AtomicBoolean(false)
+    private val softRebootRunning = AtomicBoolean(false)
+    private val featureRunning = AtomicBoolean(false)
     @Volatile private var lspdMode = false
-    @Volatile private var autoSoftReboot = true
     @Volatile private var ksuDriver = DRIVER_325
 
     companion object {
@@ -48,10 +48,6 @@ class RootService(private val context: Context) : IRootService.Stub() {
         lspdMode = lspd
     }
 
-    override fun setSoftReboot(enabled: Boolean) {
-        autoSoftReboot = enabled
-    }
-
     override fun setKsuVersion(version: String) {
         ksuDriver = when (version) {
             DRIVER_331 -> DRIVER_331
@@ -60,12 +56,44 @@ class RootService(private val context: Context) : IRootService.Stub() {
         }
     }
 
-    override fun softRebootNow() {
-        Thread({ softReboot(null) }, "soft-reboot-now").start()
+    override fun softRebootNow(driver: String, callback: ISoftRebootCallback?) {
+        if (callback == null) return
+        if (running.get() || featureRunning.get()) {
+            runCatching { callback.onLog("error: Root 执行中，暂不能软重启") }
+            runCatching { callback.onComplete(SoftRebootPlan.EXIT_UNEXPECTED, false) }
+            return
+        }
+        if (!softRebootRunning.compareAndSet(false, true)) {
+            runCatching { callback.onLog("warn: 软重启已在执行，请勿重复点击") }
+            runCatching { callback.onComplete(SoftRebootPlan.EXIT_UNEXPECTED, false) }
+            return
+        }
+        Thread({
+            try {
+                SoftRebootRuntime.run(
+                    driver = driver,
+                    logFile = File(SOFT_REBOOT_LOG_PATH),
+                    log = { line -> runCatching { callback.onLog(line) } },
+                    onComplete = { code, restarted ->
+                        runCatching { callback.onComplete(code, restarted) }
+                    },
+                )
+            } catch (t: Throwable) {
+                runCatching { callback.onLog("error: 软重启异常 — ${t.message}") }
+                runCatching { callback.onComplete(SoftRebootPlan.EXIT_UNEXPECTED, false) }
+            } finally {
+                softRebootRunning.set(false)
+            }
+        }, "soft-reboot-now").start()
     }
 
     override fun fixKernelFeatures(callback: IRootCallback?) {
         if (callback == null) return
+        if (running.get() || softRebootRunning.get() || !featureRunning.compareAndSet(false, true)) {
+            runCatching { callback.onLog("error: Root 执行或软重启进行中，暂不能修复特性") }
+            runCatching { callback.onComplete(4, moduleLive()) }
+            return
+        }
         Thread({
             var rc = 1
             try {
@@ -82,6 +110,7 @@ class RootService(private val context: Context) : IRootService.Stub() {
                 log(callback, "error: ${e.message}")
             } finally {
                 runCatching { callback.onComplete(rc, moduleLive()) }
+                featureRunning.set(false)
             }
         }, "fix-kernel-features").start()
     }
@@ -105,6 +134,11 @@ class RootService(private val context: Context) : IRootService.Stub() {
 
     override fun runExploit(callback: IRootCallback?) {
         if (callback == null) return
+        if (softRebootRunning.get() || featureRunning.get()) {
+            runCatching { callback.onLog("error: 软重启进行中，暂不能执行 Root") }
+            runCatching { callback.onComplete(4, false) }
+            return
+        }
         if (!running.compareAndSet(false, true)) {
             callback.onLog("error: another run is already in progress")
             callback.onComplete(1, false)
@@ -145,103 +179,6 @@ class RootService(private val context: Context) : IRootService.Stub() {
         } catch (e: Exception) {
             false
         }
-    }
-
-    private fun runRootStep(
-        su: String,
-        command: String,
-        logFile: File,
-        timeoutSec: Long,
-        label: String,
-        callback: IRootCallback?,
-    ): Boolean {
-        log(callback, "软重启步骤：$label")
-        runCatching {
-            logFile.appendText("[" + System.currentTimeMillis() + "] step $label: $command\n")
-        }
-        return try {
-            val p = ProcessBuilder(su, "-c", command)
-                .redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
-                .start()
-            val done = p.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!done) {
-                log(callback, "warn: $label 超时（${timeoutSec}s）")
-                false
-            } else {
-                val rc = p.exitValue()
-                if (rc == 0) {
-                    log(callback, "$label 完成")
-                    true
-                } else {
-                    log(callback, "warn: $label 返回 $rc")
-                    false
-                }
-            }
-        } catch (e: Exception) {
-            log(callback, "warn: $label 启动/等待异常: ${e.message}")
-            false
-        }
-    }
-
-    /**
-     * Module-effective soft reboot (framework/zygote restart, kernel untouched).
-     *
-     * KernelSU 3.2.5's `ksud soft-reboot` uses init stop/start, which on some
-     * Samsung KDP builds escalates into a full device reboot (kernel uptime
-     * resets and the temporary root is lost). Instead re-run the module stages
-     * and restart zygote directly:
-     *   ksud post-fs-data -> ksud services -> setprop ctl.restart zygote
-     * The LKM stays loaded and the current boot_id is unchanged.
-     */
-    private fun softReboot(callback: IRootCallback?) {
-        log(callback, "执行框架软重启（重跑 module stage + 重启 zygote，不重启内核）…")
-        val logFile = File("/data/local/tmp/samtimer/softreboot.log")
-        fun dbg(line: String) {
-            runCatching {
-                logFile.parentFile?.mkdirs()
-                logFile.appendText("[" + System.currentTimeMillis() + "] " + line + "\n")
-            }
-        }
-        dbg("softReboot requested (module-effective)")
-        val su = listOf("/system/bin/su", "/system/xbin/su", "su")
-            .firstOrNull { it == "su" || File(it).exists() } ?: "su"
-        dbg("su=$su")
-        log(callback, "su=$su")
-
-        // Locate ksud through su (the service process may not read /data/adb).
-        var ksud: String? = null
-        for (candidate in listOf("/data/adb/ksud", "/data/adb/ksu/bin/ksud")) {
-            val ok = runRootStep(su, "test -x $candidate", logFile, 4, "detect ${candidate.substringAfterLast('/')}", callback)
-            if (ok) {
-                ksud = candidate
-                break
-            }
-        }
-        if (ksud == null) {
-            log(callback, "warn: 未找到可执行的 ksud，无法执行软重启")
-            dbg("ksud not found")
-            return
-        }
-        dbg("ksud=$ksud")
-
-        // 1) Re-run module post-fs-data scripts.
-        if (!runRootStep(su, "$ksud post-fs-data", logFile, 20, "post-fs-data", callback)) {
-            log(callback, "warn: post-fs-data 阶段失败，将继续尝试后续步骤")
-        }
-        // 2) Re-run module service scripts.
-        if (!runRootStep(su, "$ksud services", logFile, 20, "services", callback)) {
-            log(callback, "warn: services 阶段失败，将继续尝试重启 zygote")
-        }
-        // 3) Restart Android framework/zygote only; kernel and LKM stay loaded.
-        dbg("restarting zygote via setprop ctl.restart zygote")
-        val started = runRootStep(su, "setprop ctl.restart zygote", logFile, 6, "restart zygote", callback)
-        if (started) {
-            log(callback, "框架重启已触发（zygote）；内核未重启，Root/模块保留")
-        } else {
-            log(callback, "warn: 框架重启命令失败；请在 KernelSU 管理器里手动软重启")
-        }
-        dbg("softReboot flow finished started=$started")
     }
 
     private fun runChain(callback: IRootCallback): Int {
@@ -349,16 +286,6 @@ class RootService(private val context: Context) : IRootService.Stub() {
             if (moduleLive()) {
                 log(callback, "KERNELSU_LIVE")
                 log(callback, "success; exploit left parked (do not force-stop)")
-                if (lspd && autoSoftReboot) {
-                    // LSPosed/Zygisk modules only attach to a fresh zygote.
-                    // softReboot() uses the module-effective path
-                    // (post-fs-data -> services -> ctl.restart zygote) so the
-                    // kernel module (and root) survives while LSPosed activates.
-                    Thread({
-                        try { Thread.sleep(2000) } catch (_: Exception) {}
-                        softReboot(callback)
-                    }, "soft-reboot-after-root").start()
-                }
                 return 0
             }
             try {

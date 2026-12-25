@@ -7,4 +7,5 @@ object Prefs {
     const val AUTO_SOFT_REBOOT = "auto_soft_reboot"
     const val KSU_DRIVER = "ksu_driver"
     const val ROOTED_BOOT_ID = "rooted_boot_id"
+    const val SOFT_REBOOT_PENDING = "soft_reboot_pending"
 }

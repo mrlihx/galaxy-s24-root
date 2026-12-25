@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private var runLabel by mutableStateOf("")
     private var runEnabled by mutableStateOf(false)
     private var isRunning by mutableStateOf(false)
+    private var isSoftRebooting by mutableStateOf(false)
     private var statusText by mutableStateOf("")
     private var statusColor by mutableStateOf(Color(0xFF8B98A5))
     private var moduleMode by mutableStateOf(false)
@@ -97,6 +98,8 @@ class MainActivity : ComponentActivity() {
     private var bindFailureLogged = false
     private var runRequested = false
     private var lastPermissionRequestAt = 0L
+    private var autoSoftRebootPending = false
+    private var pendingSoftRebootChecked = false
 
     private val permissionResultListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -230,7 +233,7 @@ class MainActivity : ComponentActivity() {
         running.set(false)
         isRunning = false
         runLabel = getString(R.string.run_root)
-        runEnabled = deviceSupported && isShizukuAlive() && shizukuPermissionGranted()
+        refreshRunEnabled()
         appendLog("error: $message")
         setStatus(message, Danger)
         updateRootBadge()
@@ -267,13 +270,13 @@ class MainActivity : ComponentActivity() {
         if (permitted) {
             shizukuLabel = getString(R.string.shizuku_connected_authorized)
             shizukuDot = Accent
-            if (deviceSupported && !running.get()) runEnabled = true
+            if (deviceSupported && !running.get() && !isSoftRebooting) runEnabled = true
             clearStaleShizukuStatus()
             ensureBound()
         } else {
             shizukuLabel = getString(R.string.shizuku_connected_unauthorized)
             shizukuDot = Warn
-            if (deviceSupported && !running.get()) runEnabled = true
+            if (deviceSupported && !running.get() && !isSoftRebooting) runEnabled = true
             if (requestPermission) maybeRequestShizukuPermission()
         }
         updateRootBadge()
@@ -327,10 +330,12 @@ class MainActivity : ComponentActivity() {
         val args = Shizuku.UserServiceArgs(
             ComponentName(packageName, RootService::class.java.name)
         )
-            .daemon(false)
+            // The UserService owns the parked exploit. It must outlive the
+            // Activity (rotation, theme change, Back, or process reclaim).
+            .daemon(true)
             .processNameSuffix("roottimer")
             .debuggable(false)
-            .version(5)
+            .version(6)
         boundArgs = args
         val result = runCatching { Shizuku.bindUserService(args, conn) }
         if (result.isFailure) {
@@ -410,6 +415,7 @@ class MainActivity : ComponentActivity() {
                     runLabel = runLabel,
                     runEnabled = runEnabled,
                     isRunning = isRunning,
+                    isSoftRebooting = isSoftRebooting,
                     moduleMode = moduleMode,
                     targetLabel = deviceTarget ?: "不支持",
                     autoSoftReboot = autoSoftReboot,
@@ -661,7 +667,13 @@ class MainActivity : ComponentActivity() {
             autoUpdateCheckStarted = true
             checkForUpdates()
         }
-        main.post { refreshShizukuState() }
+        main.post {
+            refreshShizukuState()
+            if (!pendingSoftRebootChecked) {
+                pendingSoftRebootChecked = true
+                consumePendingSoftRebootOnLaunch()
+            }
+        }
         main.post(badgePoller)
     }
 
@@ -718,10 +730,14 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         updateExecutor.shutdownNow()
         main.removeCallbacks(bindTimeout)
+        main.removeCallbacks(autoSoftRebootRunnable)
+        autoSoftRebootPending = false
         runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
         runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionResultListener) }
-        boundArgs?.let { runCatching { Shizuku.unbindUserService(it, conn, true) } }
+        // Never remove the UserService from here: it owns the parked exploit.
+        // The service is daemon-bound, so it survives Activity/process death.
+        boundArgs?.let { runCatching { Shizuku.unbindUserService(it, conn, false) } }
     }
 
     private val badgePoller = object : Runnable {
@@ -820,6 +836,10 @@ class MainActivity : ComponentActivity() {
             runEnabled = false
             return
         }
+        if (isSoftRebooting) {
+            appendLog("软重启进行中，暂不能执行 Root")
+            return
+        }
         if (!isShizukuAlive()) {
             appendLog("error: Shizuku 未连接，请先启动 Shizuku")
             refreshShizukuState()
@@ -841,7 +861,7 @@ class MainActivity : ComponentActivity() {
                     runRequested = false
                     running.set(false)
                     isRunning = false
-                    runEnabled = true
+                    refreshRunEnabled()
                     appendLog("error: ${it.message}")
                     setStatus(getString(R.string.status_request_failed), Danger)
                 }
@@ -879,6 +899,9 @@ class MainActivity : ComponentActivity() {
                         markRootedSession()
                         appendLog(getString(R.string.log_root_ok))
                         setStatus(getString(R.string.status_root_ok), Accent)
+                        if (moduleMode && autoSoftReboot) {
+                            scheduleAutoSoftReboot()
+                        }
                         // The "install KernelSU manager" dialog is only
                         // useful once; never nag on every successful run.
                         val mp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
@@ -896,16 +919,12 @@ class MainActivity : ComponentActivity() {
                     }
                     running.set(false)
                     isRunning = false
-                    runEnabled = true
+                    refreshRunEnabled()
                     updateRootBadge()
-                    // Keep the UserService bound: the badge poller uses it to
-                    // read /proc/modules (the app uid cannot).  Unbound in
-                    // onDestroy.
                 }
             }
         }
         runCatching { service.setMode(moduleMode) }
-        runCatching { service.setSoftReboot(autoSoftReboot) }
         runCatching { service.setKsuVersion(ksuVersion) }
         runCatching { service.runExploit(cb) }
             .onFailure {
@@ -915,7 +934,7 @@ class MainActivity : ComponentActivity() {
                     setStatus(getString(R.string.status_error), Danger)
                     running.set(false)
                     isRunning = false
-                    runEnabled = true
+                    refreshRunEnabled()
                     runLabel = getString(R.string.run_root)
                 }
             }
@@ -995,41 +1014,242 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun fixKernelFeatures() {
-        val svc = boundService
-        if (svc == null) {
-            appendLog("请先授予 Shizuku 权限/等待连接后再修复特性")
-            ensureBound()
+        if (isRunning || isSoftRebooting) {
+            appendLog("Root 执行或软重启进行中，暂不能修复特性")
             return
         }
-        appendLog("正在重新应用 KernelSU 特性配置…")
-        val cb = object : IRootCallback.Stub() {
-            override fun onLog(line: String) {
-                main.post { appendLog(line) }
-            }
+        val svc = boundService
+        if (svc != null && isServiceUsable(svc)) {
+            appendLog("正在重新应用 KernelSU 特性配置…")
+            val cb = object : IRootCallback.Stub() {
+                override fun onLog(line: String) {
+                    main.post { appendLog(line) }
+                }
 
-            override fun onComplete(exitCode: Int, ksuLoaded: Boolean) {
-                main.post {
-                    appendLog("特性配置 rc=$exitCode")
-                    if (exitCode == 0) setStatus("KernelSU 特性已重新应用（含 SELinux Hide）", Accent)
-                    else setStatus("特性配置失败 rc=$exitCode（需要已 root）", Danger)
-                    updateRootBadge()
+                override fun onComplete(exitCode: Int, ksuLoaded: Boolean) {
+                    main.post {
+                        appendLog("特性配置 rc=$exitCode")
+                        if (exitCode == 0) setStatus("KernelSU 特性已重新应用（含 SELinux Hide）", Accent)
+                        else setStatus("特性配置失败 rc=$exitCode（需要已 root）", Danger)
+                        updateRootBadge()
+                    }
                 }
             }
+            runCatching { svc.fixKernelFeatures(cb) }
+                .onFailure { appendLog("修复特性请求失败: ${it.message}") }
+            return
         }
-        runCatching { svc.fixKernelFeatures(cb) }
-            .onFailure { appendLog("修复特性请求失败: ${it.message}") }
-    }
-
-    private fun softRebootNow() {
-        val svc = boundService
-        if (svc == null) {
-            appendLog("请先授予 Shizuku 权限/等待连接后再软重启")
+        if (svc != null) {
+            boundService = null
+            serviceBinder = null
+        }
+        if (!hasRootedSession()) {
+            appendLog("请先完成 Root，或连接并授权 Shizuku 后再修复特性")
             ensureBound()
             return
         }
-        appendLog("手动触发软重启…")
-        runCatching { svc.softRebootNow() }
-            .onFailure { appendLog("软重启请求失败: ${it.message}") }
+
+        appendLog("Shizuku 服务不可用，改用 App 的 root 权限执行 feature load…")
+        Thread({
+            val runner = RootCommandRunner(
+                su = SoftRebootPlan.resolveSu(),
+                logFile = File(filesDir, "fix-kernel-features.log"),
+                log = { line -> main.post { appendLog(line) } },
+            )
+            val result = runner.run(
+                command = "/data/adb/ksud feature load",
+                timeoutSec = 30,
+                label = "feature load",
+                streamOutput = true,
+            )
+            main.post {
+                appendLog("特性配置 rc=${result.code}" + if (result.timedOut) "（超时）" else "")
+                if (result.code == 0 && !result.timedOut) {
+                    setStatus("KernelSU 特性已重新应用（含 SELinux Hide）", Accent)
+                } else {
+                    setStatus("特性配置失败 rc=${result.code}（需要已 root）", Danger)
+                }
+                updateRootBadge()
+            }
+        }, "fix-kernel-features-direct").start()
+    }
+
+    private fun hasRootedSession(): Boolean =
+        rootDot == Accent || sessionRootState() == true
+
+    private fun refreshRunEnabled() {
+        runEnabled = deviceSupported && !isRunning && !isSoftRebooting &&
+            isShizukuAlive() && shizukuPermissionGranted()
+    }
+
+    private val autoSoftRebootRunnable = Runnable {
+        if (!autoSoftRebootPending) return@Runnable
+        autoSoftRebootPending = false
+        softRebootNow(automatic = true)
+    }
+
+    private fun scheduleAutoSoftReboot() {
+        if (autoSoftRebootPending || isSoftRebooting) return
+        autoSoftRebootPending = true
+        isSoftRebooting = true
+        setStatus("Root 成功，2 秒后自动软重启…", Warn)
+        appendLog("2 秒后自动软重启（zygote 重启期间 App 可能退出）")
+        main.removeCallbacks(autoSoftRebootRunnable)
+        main.postDelayed(autoSoftRebootRunnable, 2000)
+    }
+
+    private fun softRebootNow(automatic: Boolean = false) {
+        if (isRunning) {
+            if (automatic) {
+                autoSoftRebootPending = false
+                isSoftRebooting = false
+            }
+            appendLog("Root 执行中，暂不能软重启")
+            return
+        }
+        if (automatic) {
+            appendLog("自动软重启开始…")
+        } else {
+            if (isSoftRebooting) {
+                appendLog("软重启正在执行，请勿重复点击")
+                return
+            }
+            if (!hasRootedSession()) {
+                appendLog("请先完成 Root 再软重启")
+                return
+            }
+            isSoftRebooting = true
+            setStatus("正在准备软重启…", Warn)
+            appendLog("手动触发软重启…")
+        }
+        if (!SOFT_REBOOT_GATE.compareAndSet(false, true)) {
+            autoSoftRebootPending = false
+            isSoftRebooting = false
+            appendLog("软重启正在执行，请勿重复点击")
+            return
+        }
+        autoSoftRebootPending = false
+        val driver = ksuVersion
+        val svc = boundService
+        if (svc != null && isServiceUsable(svc)) {
+            appendLog("通过 Shizuku UserService 执行软重启（driver=$driver）")
+            markSoftRebootPending()
+            val cb = object : ISoftRebootCallback.Stub() {
+                override fun onLog(line: String) {
+                    main.post { appendLog(line) }
+                }
+
+                override fun onComplete(exitCode: Int, restarted: Boolean) {
+                    main.post { finishSoftReboot(exitCode, restarted) }
+                }
+            }
+            runCatching { svc.softRebootNow(driver, cb) }
+                .onFailure {
+                    appendLog("Shizuku 软重启请求失败: ${it.message}；改用直接 root")
+                    boundService = null
+                    serviceBinder = null
+                    startDirectRootSoftReboot(driver)
+                }
+            return
+        }
+        if (svc != null) {
+            boundService = null
+            serviceBinder = null
+        }
+        appendLog("Shizuku 服务不可用，改用 App 的 root 权限（KernelSU 可能弹窗）…")
+        startDirectRootSoftReboot(driver)
+    }
+
+    private fun startDirectRootSoftReboot(driver: String) {
+        markSoftRebootPending()
+        appendLog("直接 root 通道：driver=$driver")
+        Thread({
+            SoftRebootRuntime.run(
+                driver = driver,
+                logFile = File(filesDir, "softreboot.log"),
+                log = { line -> main.post { appendLog(line) } },
+                onComplete = { code, restarted ->
+                    main.post { finishSoftReboot(code, restarted) }
+                },
+            )
+        }, "soft-reboot-direct").start()
+    }
+
+    private fun finishSoftReboot(code: Int, restarted: Boolean) {
+        SOFT_REBOOT_GATE.set(false)
+        isSoftRebooting = false
+        autoSoftRebootPending = false
+        clearSoftRebootPending()
+        if (code == SoftRebootPlan.EXIT_OK && restarted) {
+            appendLog("软重启成功：zygote 已重启，内核未重启，KernelSU 仍为 Live")
+            setStatus("软重启成功（内核未重启）", Accent)
+        } else {
+            val reason = softRebootFailureMessage(code)
+            appendLog("软重启失败（$code）：$reason")
+            setStatus("软重启失败：$reason", Danger)
+        }
+        refreshRunEnabled()
+        updateRootBadge()
+    }
+
+    private fun softRebootFailureMessage(code: Int): String = when (code) {
+        SoftRebootPlan.EXIT_SU_FAILED -> "root 权限不可用或 KernelSU 授权失败"
+        SoftRebootPlan.EXIT_KSUD_NOT_FOUND -> "未找到可执行的 ksud"
+        SoftRebootPlan.EXIT_RESTART_COMMAND_FAILED -> "重启 zygote 命令失败"
+        SoftRebootPlan.EXIT_ZYGOTE_NOT_RESTARTED -> "zygote PID 未变化，未确认重启"
+        SoftRebootPlan.EXIT_KERNEL_REBOOTED -> "检测到内核已完整重启，临时 Root 已失效"
+        SoftRebootPlan.EXIT_ROOT_LOST -> "zygote 已重启但 KernelSU 不再 Live"
+        SoftRebootPlan.EXIT_UNEXPECTED -> "执行冲突或发生异常"
+        else -> "未知错误"
+    }
+
+    private fun markSoftRebootPending(): Boolean {
+        val key = readBootKey() ?: return false
+        return runCatching {
+            getSharedPreferences(Prefs.NAME, MODE_PRIVATE).edit()
+                .putString(
+                    Prefs.SOFT_REBOOT_PENDING,
+                    "$key|${System.currentTimeMillis()}|$PROCESS_TOKEN",
+                )
+                .commit()
+        }.getOrDefault(false)
+    }
+
+    private fun clearSoftRebootPending() {
+        runCatching {
+            getSharedPreferences(Prefs.NAME, MODE_PRIVATE).edit()
+                .remove(Prefs.SOFT_REBOOT_PENDING)
+                .apply()
+        }
+    }
+
+    private fun consumePendingSoftRebootOnLaunch() {
+        val pref = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val raw = pref.getString(Prefs.SOFT_REBOOT_PENDING, null) ?: return
+        val parts = raw.split('|')
+        if (parts.size >= 3 && parts[2] == PROCESS_TOKEN) {
+            // Same app process: this is an Activity recreation while the
+            // request is still running, not proof that a soft reboot happened.
+            return
+        }
+        clearSoftRebootPending()
+        val storedKey = parts.firstOrNull().orEmpty()
+        val timestamp = parts.getOrNull(1)?.toLongOrNull()
+        val currentKey = readBootKey()
+        if (currentKey != null && storedKey.isNotEmpty() && storedKey != currentKey) {
+            appendLog("上次软重启请求后检测到完整重启（boot_id 已变化），临时 Root 已失效")
+            setStatus("上次软重启请求后设备已重启，临时 Root 已失效", Warn)
+            return
+        }
+        val age = timestamp?.let { System.currentTimeMillis() - it }
+        if (storedKey.isNotEmpty() && currentKey != null && storedKey == currentKey &&
+            age != null && age in 0..120_000
+        ) {
+            appendLog("上次软重启请求后 App 已重新启动，内核 boot_id 未变；临时 Root 应仍有效")
+            setStatus("上次软重启已执行（内核未重启）", Accent)
+        } else {
+            appendLog("发现过期的软重启待确认记录，已清理")
+        }
     }
 
     private fun openManagerApp() {
@@ -1077,6 +1297,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private val PROCESS_TOKEN = java.util.UUID.randomUUID().toString()
+        private val SOFT_REBOOT_GATE = AtomicBoolean(false)
         private const val REQ_PERM = 101
         private const val BIND_TIMEOUT_MS = 6000L
         private const val BIND_FORCE_SETTLE_MS = 1000L

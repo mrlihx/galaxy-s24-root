@@ -74,6 +74,8 @@ kernelsu 212992 0 - Live 0x0000000000000000 (O)
 > EZK5 测试条件：标准模式、关闭自动软重启；三版驱动均首轮成功、无 panic，`结束码=0`。3.3.1 / 3.3.2 手动软重启后模块仍为 `Live`。
 
 - KernelSU 用户态 `ksud`：3.2.5 / 3.3.1 KDP / 3.3.2 KDP 可选，均通过 `ksud late-load` 加载 LKM；3.3.1 / 3.3.2 需配合对应版本管理器。
+- 手动软重启不再只依赖 Shizuku：Shizuku UserService 可用时优先走它；未连接 Shizuku 但已 Root 时，App 直接通过 `su`（KernelSU 可能弹窗授权）执行同一套软重启流程。成功后通过 zygote PID 变化、boot_id 不变、KernelSU 仍为 `Live` 三项确认，不再只看 `setprop` 返回码。
+- 3.3.1 / 3.3.2 使用内嵌 KDP `ksud` 已适配的 module-effective `ksud soft-reboot`（失败或 zygote 未变化时回退到分步流程）；3.2.5 保留 `post-fs-data → services → setprop ctl.restart zygote`，不会执行 init stop/start。自动软重启只在模块模式生效。
 - 实测固件 `S9210ZCS6DZK2` / `S9210ZCU6EZK5`：模块 Live 后重启即失效（临时 root），需重新执行。
 - 已知降级：RKP 拦下 `sys_call_table[42]` 直写后走 kprobe fallback，`syscall event hooks` 不可用。
 - 3.3.x late-load 失败可能触发内核 panic 并重启（曾观察到 `libtimer_std.so` 上下文 `Oops PC=rb_next+0x24/0x54`）；重启后再试即可。
@@ -121,7 +123,7 @@ Release 签名固定：本地读取项目根目录的 `keystore.properties`（�
   失败也不回收。**唯一清场手段是重启。**
 - **一次成功就够，不要连续重试**。失败后接着重试会叠加未知状态的节点。
 - **不要强杀 App 进程**。源码有意驻留以保住 zombie 链和 socket buffer，杀了等于放弃
-  现场，且可能留下脏页面。
+  现场，且可能留下脏页面。UserService 现在以 Shizuku daemon 模式绑定，退出界面、旋转屏幕或切换主题不会移除它；软重启期间 App 被 zygote 重启带走时，UserService 仍继续完成重启并校验结果。
 - **失败可能 panic**，重启即可恢复，但请自行承担。
 - 这是**临时 root**：重启失效、无持久化、不能卸载模块。
 

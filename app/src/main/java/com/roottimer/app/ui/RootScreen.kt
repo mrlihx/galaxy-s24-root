@@ -95,6 +95,7 @@ fun RootScreen(
     runLabel: String,
     runEnabled: Boolean,
     isRunning: Boolean,
+    isSoftRebooting: Boolean,
     moduleMode: Boolean,
     autoSoftReboot: Boolean,
     ksuVersion: String,
@@ -147,6 +148,7 @@ fun RootScreen(
                         runLabel = runLabel,
                         runEnabled = runEnabled,
                         isRunning = isRunning,
+                        isSoftRebooting = isSoftRebooting,
                         moduleMode = moduleMode,
                         autoSoftReboot = autoSoftReboot,
                         ksuVersion = ksuVersion,
@@ -358,6 +360,7 @@ private fun ControlPage(
     runLabel: String,
     runEnabled: Boolean,
     isRunning: Boolean,
+    isSoftRebooting: Boolean,
     moduleMode: Boolean,
     autoSoftReboot: Boolean,
     ksuVersion: String,
@@ -395,7 +398,7 @@ private fun ControlPage(
 
         PrimaryAction(
             runLabel = runLabel,
-            enabled = runEnabled && !isRunning,
+            enabled = runEnabled && !isRunning && !isSoftRebooting,
             isRunning = isRunning,
             onClick = onRun,
         )
@@ -413,7 +416,7 @@ private fun ControlPage(
             Column {
                 DriverRow(
                     value = ksuVersion,
-                    enabled = !isRunning,
+                    enabled = !isRunning && !isSoftRebooting,
                     onChange = onKsuVersionChange,
                 )
                 Hairline()
@@ -421,15 +424,19 @@ private fun ControlPage(
                     title = "加载 LSPosed / 模块",
                     subtitle = if (moduleMode) "模块模式 · 跑 module stage；需框架软重启激活 LSPosed" else "标准模式 · 最快最稳，不加载模块",
                     checked = moduleMode,
+                    enabled = !isRunning && !isSoftRebooting,
                     onCheckedChange = onModuleToggle,
                 )
-                Hairline()
-                SettingRow(
-                    title = "Root 后自动软重启",
-                    subtitle = if (autoSoftReboot) "Root 成功后重启框架（zygote）激活模块，不重启内核" else "已关闭 · 需手动点「手动软重启」",
-                    checked = autoSoftReboot,
-                    onCheckedChange = onAutoSoftRebootToggle,
-                )
+                if (moduleMode) {
+                    Hairline()
+                    SettingRow(
+                        title = "Root 后自动软重启",
+                        subtitle = if (autoSoftReboot) "Root 成功后重启框架（zygote）激活模块，不重启内核" else "已关闭 · 需手动点「手动软重启」",
+                        checked = autoSoftReboot,
+                        enabled = !isRunning && !isSoftRebooting,
+                        onCheckedChange = onAutoSoftRebootToggle,
+                    )
+                }
             }
         }
 
@@ -444,14 +451,16 @@ private fun ControlPage(
             ActionTile(
                 icon = Icons.Rounded.Refresh,
                 title = "手动软重启",
-                subtitle = "激活 LSPosed",
+                subtitle = if (isSoftRebooting) "正在执行…" else "激活 LSPosed",
+                enabled = !isRunning && !isSoftRebooting,
                 modifier = Modifier.weight(1f),
                 onClick = onSoftRebootNow,
             )
             ActionTile(
                 icon = Icons.Rounded.Build,
                 title = "修复特性",
-                subtitle = "feature load",
+                subtitle = if (isRunning || isSoftRebooting) "请稍候" else "feature load",
+                enabled = !isRunning && !isSoftRebooting,
                 modifier = Modifier.weight(1f),
                 onClick = onFixKernelFeatures,
             )
@@ -792,6 +801,7 @@ private fun SettingRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -805,20 +815,21 @@ private fun SettingRow(
                 title,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = TextPrimary,
+                color = if (enabled) TextPrimary else TextTertiary,
             )
             Spacer(Modifier.height(3.dp))
             Text(
                 subtitle,
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
-                color = TextSecondary,
+                color = if (enabled) TextSecondary else TextTertiary,
             )
         }
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = SwitchCheckedThumb,
                 checkedTrackColor = Accent,
@@ -835,22 +846,24 @@ private fun ActionTile(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.97f else 1f, label = "tileScale")
+    val scale by animateFloatAsState(if (pressed && enabled) 0.97f else 1f, label = "tileScale")
     Row(
         modifier = modifier
             .height(72.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else 0.45f }
             .clip(RoundedCornerShape(19.dp))
             .background(CardBg)
             .border(1.dp, BorderColor, RoundedCornerShape(19.dp))
             .clickable(
                 interactionSource = interaction,
                 indication = androidx.compose.foundation.LocalIndication.current,
+                enabled = enabled,
                 onClick = onClick,
             )
             .padding(horizontal = 13.dp),
