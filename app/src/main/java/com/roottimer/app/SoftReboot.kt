@@ -71,10 +71,25 @@ internal object SoftRebootPlan {
         ),
     )
 
+    /**
+     * su candidates across KernelSU / Magisk layouts.  `/system/bin/su` is
+     * bind-mounted by KernelSU and may be missing in an old app mount
+     * namespace right after a soft reboot; `hasSuBinary` lets the UI tell the
+     * user to reopen the app instead of failing with an obscure ENOENT.
+     */
+    fun suCandidates(): List<String> = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/data/adb/ksu/bin/su",
+        "/debug_ramdisk/su",
+        "/sbin/su",
+        "/su/bin/su",
+    )
+
+    fun hasSuBinary(): Boolean = suCandidates().any { File(it).exists() }
+
     fun resolveSu(): String =
-        listOf("/system/bin/su", "/system/xbin/su", "su")
-            .firstOrNull { it == "su" || File(it).exists() }
-            ?: "su"
+        suCandidates().firstOrNull { File(it).exists() } ?: "su"
 }
 
 /**

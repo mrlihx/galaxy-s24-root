@@ -76,5 +76,14 @@
     <string name="update_error_version">检查失败：当前版本号格式无法识别</string>
     <string name="update_error_unknown">检查失败：未知错误，请稍后重试</string>
     <string name="update_error_open_browser">无法打开浏览器，请手动访问项目 Releases 页面</string>
+    <string name="root_permission_dialog_title">需要 Root 权限</string>
+    <string name="root_permission_dialog_request">申请 Root 权限</string>
+    <string name="root_permission_no_su_detail">su 不可用（软重启后 Root 组件可能尚未就绪）</string>
+    <string name="root_permission_requesting">正在申请 Root 权限，请在 KernelSU 弹窗中允许…</string>
+    <string name="root_permission_granted">已获得 Root 权限（uid=0），继续软重启…</string>
+    <string name="status_requesting_root">正在申请 Root 权限…</string>
+    <string name="status_root_permission_denied">未获得 Root 权限</string>
+    <string name="root_permission_dialog_open_manager">打开 KernelSU 管理器</string>
+    <string name="root_permission_dialog_msg">root权限不可用或KernelSU授权失败\n1.点击「打开KernelSU管理器」。\n2.进入「超级用户」页，找到「S24临时Root」（com.roottimer.app）。\n3.打开App Profile页面开启超级用户</string>
 </resources>
 

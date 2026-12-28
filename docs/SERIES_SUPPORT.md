@@ -49,6 +49,9 @@
 | Galaxy S24 国行 SM-S9210 | `e1q` | `S9210ZCU6EZK5` / `6.1.162-android14-11-3610365`（One UI 9 / Android 17） | ✅ 已真机验证 | 从官方 `S9210ZCU6EZK5` boot.img 静态定标（符号/BTF/反汇编核验），使用独立 `libtimer_std_ezk5.so` / `libtimer_lspd_ezk5.so`；CVE-2026-98260 仍未修补；KSU 3.2.5（3.564s）/ 3.3.1（3.607s）/ 3.3.2（3.498s）均首轮成功，无 panic |
 | Galaxy S24+ 国行 SM-S9260 | `e2q` | `S9260ZCU6EZK5` / 同上 | ⚠️ 已定标，待真机复验 | 下载官方 S9260 AP 提取 boot.img：kernel 6.1.162-android14-11-3610365-abS9260ZCU6EZK5；与 S9210 全部关键符号地址、BTF 结构布局、do_timer_create/prepare_creds/dup_task_struct 调用点及 `begin_new_exec` 清理顺序一致，仅 7 个未用 .rodata 字符串位移（±0x3b/0x2d/0xe）；复用 `*_ezk5.so` |
 | Galaxy S24 Ultra 国行 SM-S9280 | `e3q` | `S9280ZCU6EZK5` / 同上 | ⚠️ 已定标，待真机复验 | 下载官方 S9280 AP 提取 boot.img：kernel 6.1.162-android14-11-3610365-abS9280ZCU6EZK5；与 S9210 全部关键符号地址、BTF 布局、关键调用点一致，仅 4 个未用 .rodata 符号位移（-0x2d/-0x68/-0x3b）；复用 `*_ezk5.so` |
+| Galaxy S24 国行 SM-S9210 | `e1q` | `S9210ZCS6EZL2` / `6.1.162-android14-11-3610365`（One UI 9 / Android 17，2026-12 安全更新） | ✅ 已真机验证 | 由手机增量 OTA（EZK5→EZL2）`boot.img.p` 还原内核：Image sha256 `f75264b7…6e505`，构建 Dec 21 2026；CVE-2026-98260 未修复（`begin_new_exec` 调用顺序与 374 条指令语义同 EZK5，关键函数/调用点/BTF/offsets 全部一致），差异仅网络栈 skb/esp；复用 `*_ezk5.so`；真机实测（KSU 3.3.2 KDP、标准模式）3.513s 到 `KSU_LOADED`，`KERNELSU_LIVE`、无 panic、结束码=0，`uid=0 context=u:r:ksu:s0`，日志 `dist/EZL2-root-test-20261228.log` |
+| Galaxy S24 Ultra 国行 SM-S9280 | `e3q` | `S9280ZCS6EZL2` / 同上 | ⚠️ 已定标，待真机复验 | 官方 S9280 AP 提取 boot.img：kernel `6.1.162-android14-11-3610365-abS9280ZCS6EZL2`（Image sha256 `473bd684…aa6897`，构建 Dec 21 09:36:28 UTC 2026）；与 S9210 EZL2 关键符号地址、BTF、调用点、`begin_new_exec` 顺序一致，仅 7 个未用 .rodata 字符串位移；复用 `*_ezk5.so` |
+| Galaxy S24+ 国行 SM-S9260 | `e2q` | `S9260ZCS6EZL2` / 同上 | ⚠️ 已定标，待真机复验 | 官方 S9260 AP 提取 boot.img：kernel `6.1.162-android14-11-3610365-abS9260ZCS6EZL2`（Image sha256 `d8dc021c…7af75f`，构建 Dec 21 09:33:33 UTC 2026）；与 S9210 EZL2 关键符号地址、BTF、调用点、`begin_new_exec` 顺序一致，仅 7 个未用 .rodata 字符串位移；复用 `*_ezk5.so` |
 | Galaxy S24 / S24+ Exynos 版（SM-S921B/N、SM-S926B/N 等） | `e1s` / `e2s` | Exynos 2400 内核 | ❌ 不支持 | 平台、内核镜像、结构/符号布局不同；当前 payload 仅为 pineapple 定标，需独立移植 |
 | Galaxy S24 FE（SM-S721*） | `r12s` / `essi` | Exynos 2400e，`6.1.162-android14-11` | ❌ 不支持 | 独立内核镜像（无 `-ab` 后缀），且 BTF/物理基址/符号体系不同；需单独定标 |
 | 其他地区/运营商 S24/S24+/Ultra（SM-S921U/U1/W/Q/J/D、SM-S926U/U1/W、SM-S928B/N/Q/U/U1/W/J/D、SC-* 等） | `e1q/e2q/e3q` | 非 `6.1.145-3254743` 的 DZK2/DZJ3：如 `6.1.145-33419968` DZF2/DZE2、`6.1.162-34343818` EZIF/EZJ1/EZJB/EZK1、`6.1.128` CZA1 等 | ❌ 不支持（未定标） | 固件 PDA/内核构建不同；地区/运营商变体存在独立内核镜像和关键偏移差异（如 `kmalloc_caches`、`nfnetlink_log`），不能复用 DZK2/DZJ3 payload；需各自 boot.img 定标 |
@@ -69,7 +72,7 @@
   3. `uname -r` 必须以对应 profile 的内核基线（`6.1.145-android14-11-3254743-ab` 或 `6.1.162-android14-11-3610365-ab`）开头；
   4. 若 `Build.VERSION.INCREMENTAL` 非空，要求 `uname -r == "<base>-ab<incremental>"`，
      且 incremental 前缀与 `Build.MODEL` 对应，防止“系统升级了但内核/载荷不匹配”；
-  5. 取固件构建码（末 4 位）查 `PROFILES`（当前 `DZK2` / `DZJ3` / `EZK5`），否则返回“固件未定标”；
+  5. 取固件构建码（末 4 位）查 `PROFILES`（当前 `DZK2` / `DZJ3` / `EZK5` / `EZL2`），否则返回“固件未定标”；
   6. 查 `device -> model` 绑定，缺失则返回“该机型版本未定标”。
 - 未验证/复用组合会生成 `warning`，界面日志和 `RootService` 日志都会明确打印
   “待真机验证”，但仍允许按目标表选择对应 payload（便于按验证计划推进）。
@@ -91,7 +94,7 @@
 - `native/timer-dzj3-apk.c`：统一 exploit 源码，支持 `-DROOT_OFFSETS_HEADER=\"offsets_dzj3.h\"`（默认 `offsets.h` / DZK2）与 `-DROOT_LSPOSED`（LSPosed 模块模式）。
 - `native/build.sh`：同时构建 DZK2（原文件名不变）、DZJ3（`libtimer_std_dzj3.so` /
   `libtimer_lspd_dzj3.so`）与 EZK5（`native/offsets_ezk5.h`，`libtimer_std_ezk5.so` /
-  `libtimer_lspd_ezk5.so`）三套 PIE 可执行 payload；`app/src/main/jniLibs/arm64-v8a/`
+  `libtimer_lspd_ezk5.so`）三套 PIE 可执行 payload（EZL2 复用 EZK5 载荷，不新增 native 库）；`app/src/main/jniLibs/arm64-v8a/`
   与 CI 同步打包 4 个库。
 - 未改动 `assets/ksud-s25u-kdp`、`uhexec`、`umh_action.sh`：同一 KMI（`android14-6.1`）
   与相同 vermagic 尾段，DZJ3/DZK2 均沿用；但新增机型仍需按第 4 节核对符号集。
@@ -107,7 +110,7 @@
    但未在真机执行；需在 S9280/S9210 DZJ3 上按原流程复测。
 4. **ksud 符号兼容性**：`ksud-s25u-kdp` 内嵌 ko 仅在 DZK2 上做过 206 个未定义符号全命中
    核对；DZJ3 及 e2q/e3q 变体仍需执行同等的符号/kdp 符号审计，避免 late-load 阶段失败。
-5. **未覆盖的 S24 系列固件**：Exynos 版 S24/S24+、S24 FE、各地区/运营商及 6.1.162 等
+5. **未覆盖的 S24 系列固件**：Exynos 版 S24/S24+、S24 FE 以及未定标的各地区/运营商及 6.1.162 系
    固件当前一律硬拦截；若要全量覆盖，需要按“提取 boot.img → vmlinux-to-elf → BTF/符号
    定标 → 编译独立 payload → 注册新 profile”的流程逐个完成，不能直接扩白名单。
 6. **同构建号重编风险**：`uname -r` 的构建号可能对应多份不同镜像；当前按完整

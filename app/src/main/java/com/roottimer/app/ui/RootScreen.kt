@@ -35,8 +35,8 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.List
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -286,7 +286,7 @@ private fun BottomNav(
             )
             NavItem(
                 selected = selected == 1,
-                icon = Icons.Rounded.List,
+                icon = Icons.AutoMirrored.Rounded.List,
                 label = if (logCount > 0) "日志 · $logCount" else "日志",
                 modifier = Modifier.weight(1f),
                 onClick = { onSelect(1) },
@@ -973,7 +973,7 @@ private fun LogPage(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            Icons.Rounded.List,
+                            Icons.AutoMirrored.Rounded.List,
                             contentDescription = null,
                             tint = TextTertiary,
                             modifier = Modifier.size(26.dp),
@@ -1167,7 +1167,7 @@ private fun AboutPage(
                 CreditLine("KDP ksud / 流程", "BuSung-dev/Root-My-Galaxy-Payloads、NanoTurtle1145/root-my-s24 — 3.2.5 / 3.3.1 / 3.3.2 KDP ksud 资产")
                 CreditLine("KernelSU", "tiann/KernelSU（GPL-3.0）")
                 CreditLine("Shizuku", "RikkaApps/Shizuku（Apache-2.0）")
-                CreditLine("DZK2 / DZJ3 / EZK5 适配 / App", "本项目（Galaxy S24 系列 · DZK2 / DZJ3 / EZK5 定标）——仅基于上述开源，未获原作者官方背书")
+                CreditLine("DZK2 / DZJ3 / EZK5 / EZL2 适配 / App", "本项目（Galaxy S24 系列 · DZK2 / DZJ3 / EZK5 / EZL2 定标）——仅基于上述开源，未获原作者官方背书")
             }
         }
 
@@ -1280,7 +1280,7 @@ private fun ManagerDownloadButton(
         }
         Spacer(Modifier.width(8.dp))
         Icon(
-            Icons.Rounded.OpenInNew,
+            Icons.AutoMirrored.Rounded.OpenInNew,
             contentDescription = "下载管理器",
             tint = Accent,
             modifier = Modifier.size(17.dp),
@@ -1474,7 +1474,7 @@ private fun UpdateReleaseButton(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Rounded.OpenInNew,
+            Icons.AutoMirrored.Rounded.OpenInNew,
             contentDescription = null,
             tint = Accent,
             modifier = Modifier.size(16.dp),
@@ -1544,7 +1544,7 @@ private fun RepoLinkCard(onClick: () -> Unit) {
         }
         Spacer(Modifier.width(8.dp))
         Icon(
-            Icons.Rounded.OpenInNew,
+            Icons.AutoMirrored.Rounded.OpenInNew,
             contentDescription = "打开仓库",
             tint = Accent,
             modifier = Modifier.size(18.dp),

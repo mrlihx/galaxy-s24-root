@@ -1,13 +1,13 @@
 # 三星 Galaxy S24 系列临时 Root
 
 [![Build](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/mrlihx/galaxy-s24-root/actions/workflows/build.yml)
-[![Version](https://img.shields.io/badge/version-3.3.1-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
+[![Version](https://img.shields.io/badge/version-3.3.2-2f81f7)](https://github.com/mrlihx/galaxy-s24-root/releases)
 
 > 用 CVE-2026-98260（`posix-cpu-timers` 的 UAF）拿到一次性的 uid 0，
 > 再借这个身份把 KernelSU 的 LKM 挂进内核。重启即失效，不留任何持久化。
 
 *A one-shot, non-persistent root for Galaxy S24 series Snapdragon (pineapple)
-builds DZK2 / DZJ3 / EZK5, built on CVE-2026-98260 — a use-after-free in the POSIX CPU
+builds DZK2 / DZJ3 / EZK5 / EZL2, built on CVE-2026-98260 — a use-after-free in the POSIX CPU
 timer teardown path of `execve`. Verified on SM-S9210 / SM-S9280; reboot restores
 the device.*
 
@@ -35,6 +35,7 @@ payload（锚点/结构偏移按该内核镜像定标）：
 | `DZK2` | `6.1.145-android14-11-3254743` / `DZK2` | `libtimer_std.so` / `libtimer_lspd.so` | SM-S9210 S24（`e1q`）✅ 已真机验证（原基础版）<br>SM-S9280 S24 Ultra（`e3q`）⚠️ 静态定标一致，待真机复验<br>SM-S9260 S24+（`e2q`）⚠️ 同平台同构建复用，待真机验证 |
 | `DZJ3` | `6.1.145-android14-11-3254743` / `DZJ3` | `libtimer_std_dzj3.so` / `libtimer_lspd_dzj3.so` | SM-S9210 S24（`e1q`）✅ 已真机验证<br>SM-S9280 S24 Ultra（`e3q`）✅ 已真机验证<br>SM-S9260 S24+（`e2q`）⚠️ 同平台同构建复用，待真机验证 |
 | `EZK5` | `6.1.162-android14-11-3610365` / `EZK5`（One UI 9 / Android 17） | `libtimer_std_ezk5.so` / `libtimer_lspd_ezk5.so` | SM-S9210 S24（`e1q`）✅ 已真机验证（KSU 3.2.5 / 3.3.1 / 3.3.2）<br>SM-S9260 S24+（`e2q`）⚠️ 静态定标一致，待真机复验<br>SM-S9280 S24 Ultra（`e3q`）⚠️ 静态定标一致，待真机复验 |
+| `EZL2` | `6.1.162-android14-11-3610365` / `EZL2`（One UI 9 / Android 17，2026-12 安全更新） | `libtimer_std_ezk5.so` / `libtimer_lspd_ezk5.so`（复用） | SM-S9210 S24（`e1q`）✅ 已真机验证（KSU 3.3.2 KDP，3.513s，无 panic）<br>SM-S9260 S24+（`e2q`）⚠️ 静态定标一致（仅 7 个未用 .rodata 符号位移），待真机复验<br>SM-S9280 S24 Ultra（`e3q`）⚠️ 同上，待真机复验 |
 
 > ✅ 已真机验证 · ⚠️ 已定标/同平台复用，待真机复验
 
@@ -53,8 +54,9 @@ payload（锚点/结构偏移按该内核镜像定标）：
 |---|---|
 | 验证机型 | Samsung Galaxy S24（SM-S9210 · `e1q` · `e1qzcx`） |
 | SoC 平台 | Snapdragon 8 Gen 3（`pineapple` / `sm8650`） |
-| 已验证系统 | **Android 16 / One UI 8.5** · `S9210ZCS6DZK2`（安全补丁 `2026-10-05`，CP `S9210ZCS6DZK1`）<br>**Android 17 / One UI 9** · `S9210ZCU6EZK5` |
-| 已验证内核 | `6.1.145-android14-11-3254743-abS9210ZCS6DZK2`<br>`6.1.162-android14-11-3610365-abS9210ZCU6EZK5` |
+| 已验证系统 | **Android 16 / One UI 8.5** · `S9210ZCS6DZK2`（安全补丁 `2026-10-05`，CP `S9210ZCS6DZK1`）<br>**Android 17 / One UI 9** · `S9210ZCU6EZK5`<br>**Android 17 / One UI 9** · `S9210ZCS6EZL2`（2026-12 安全更新） |
+| 已验证内核 | `6.1.145-android14-11-3254743-abS9210ZCS6DZK2`<br>`6.1.162-android14-11-3610365-abS9210ZCU6EZK5`<br>`6.1.162-android14-11-3610365-abS9210ZCS6EZL2` |
+| 静态核验（待真机） | **Android 17 / One UI 9** · `S9260ZCS6EZL2` / `S9280ZCS6EZL2`（`6.1.162-android14-11-3610365`，复用 EZK5 载荷） |
 
 ## 实测结果
 
@@ -69,14 +71,16 @@ kernelsu 212992 0 - Live 0x0000000000000000 (O)
 |---|---|---|---|
 | **3.2.5**（默认） | `ksud-s25u-kdp` · `32525` · KMI `android14-6.1` | v3.2.5 | `DZK2`：约 8 秒首轮成功，无 panic<br>`EZK5`：**3.564 s** 到 `KSU_LOADED`（`KERNELSU_LIVE` 3.565 s） |
 | **3.3.1 KDP** | `ksud-331-kdp` · `3.3.1 (uapi 5)` · KMI `android14-6.1` | v3.3.1 | `DZK2`：修复 marker 阻塞后第二次成功（约 25 秒）<br>`EZK5`：**3.607 s**（`KERNELSU_LIVE` 3.608 s） |
-| **3.3.2 KDP**（实验） | `ksud-332-kdp` · `3.3.2 (uapi 7)` · `32767` · KMI `android14-6.1` | v3.3.2 | `DZK2`：首次 plant 失败，重试触发 panic 重启；清场后第二次约 3 秒成功<br>`EZK5`：**3.498 s**（`KERNELSU_LIVE` 3.498 s） |
+| **3.3.2 KDP**（实验） | `ksud-332-kdp` · `3.3.2 (uapi 7)` · `32767` · KMI `android14-6.1` | v3.3.2 | `DZK2`：首次 plant 失败，重试触发 panic 重启；清场后第二次约 3 秒成功<br>`EZK5`：**3.498 s**（`KERNELSU_LIVE` 3.498 s）<br>`EZL2`：**3.513 s** 到 `KSU_LOADED`，无 panic，`结束码=0` |
 
 > EZK5 测试条件：标准模式、关闭自动软重启；三版驱动均首轮成功、无 panic，`结束码=0`。3.3.1 / 3.3.2 手动软重启后模块仍为 `Live`。
+>
+> EZL2 复用 EZK5 载荷：S9210ZCS6EZL2 已真机实测通过（标准模式、KSU 3.3.2 KDP、3.513s 到 `KSU_LOADED`、无 panic、`结束码=0`，`uid=0 context=u:r:ksu:s0`、`/proc/modules` 可见 `kernelsu` Live；日志见 `dist/EZL2-root-test-20261228.log`）。S9260 / S9280 EZL2 为静态核验（全部偏移/BTF/调用点一致，仅 7 个未用 .rodata 字符串位移），待真机复验。
 
 - KernelSU 用户态 `ksud`：3.2.5 / 3.3.1 KDP / 3.3.2 KDP 可选，均通过 `ksud late-load` 加载 LKM；3.3.1 / 3.3.2 需配合对应版本管理器。
 - 手动软重启不再只依赖 Shizuku：Shizuku UserService 可用时优先走它；未连接 Shizuku 但已 Root 时，App 直接通过 `su`（KernelSU 可能弹窗授权）执行同一套软重启流程。成功后通过 zygote PID 变化、boot_id 不变、KernelSU 仍为 `Live` 三项确认，不再只看 `setprop` 返回码。
 - 3.3.1 / 3.3.2 使用内嵌 KDP `ksud` 已适配的 module-effective `ksud soft-reboot`（失败或 zygote 未变化时回退到分步流程）；3.2.5 保留 `post-fs-data → services → setprop ctl.restart zygote`，不会执行 init stop/start。自动软重启只在模块模式生效。
-- 实测固件 `S9210ZCS6DZK2` / `S9210ZCU6EZK5`：模块 Live 后重启即失效（临时 root），需重新执行。
+- 实测固件 `S9210ZCS6DZK2` / `S9210ZCU6EZK5` / `S9210ZCS6EZL2`：模块 Live 后重启即失效（临时 root），需重新执行。
 - 已知降级：RKP 拦下 `sys_call_table[42]` 直写后走 kprobe fallback，`syscall event hooks` 不可用。
 - 3.3.x late-load 失败可能触发内核 panic 并重启（曾观察到 `libtimer_std.so` 上下文 `Oops PC=rb_next+0x24/0x54`）；重启后再试即可。
 
@@ -86,7 +90,7 @@ kernelsu 212992 0 - Live 0x0000000000000000 (O)
 export JAVA_HOME=/path/to/jdk-21
 export ANDROID_HOME=$HOME/Library/Android/sdk
 export ANDROID_NDK_HOME=$HOME/Library/Android/sdk/ndk/28.2.13676358
-(cd native && ./build.sh)                 # 生成三套 PIE 可执行 payload（DZK2 / DZJ3 / EZK5）
+(cd native && ./build.sh)                 # 生成三套 PIE 可执行 payload（DZK2 / DZJ3 / EZK5；EZL2 复用 EZK5）
 cp native/libtimer_*.so app/src/main/jniLibs/arm64-v8a/
 ./gradlew :app:assembleRelease
 ```

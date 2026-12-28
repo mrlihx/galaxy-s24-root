@@ -9,3 +9,4 @@ dist/
 keystore.properties
 *.jks
 *.keystore
+.workbuddy/

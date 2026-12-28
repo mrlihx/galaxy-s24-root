@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 内核校验入口统一放在 [RootTargets]：每个固件构建只放行已按该内核镜像
- * 定标的 payload（当前 DZK2 / DZJ3 / EZK5）。不按系列名或机型名放行，避免把
+ * 定标的 payload（当前 DZK2 / DZJ3 / EZK5 / EZL2）。不按系列名或机型名放行，避免把
  * 另一份内核的静态地址/结构偏移套上去导致 panic。
  */
 private fun checkKernel(): TargetGate = RootTargets.current()
@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
     private var showRunConfirm by mutableStateOf(false)
     private var showClearConfirm by mutableStateOf(false)
     private var showManagerDialog by mutableStateOf(false)
+    private var showRootPermissionDialog by mutableStateOf(false)
+    private var rootPermissionDialogMessage by mutableStateOf("")
     private val logs = mutableStateListOf<String>()
     private val logFileLock = Any()
     private var logFile: File? = null
@@ -335,7 +337,11 @@ class MainActivity : ComponentActivity() {
             .daemon(true)
             .processNameSuffix("roottimer")
             .debuggable(false)
-            .version(6)
+            // MUST be bumped whenever RootTargets/RootService behavior changes
+            // (e.g. adding a firmware profile): Shizuku reuses an already
+            // running UserService with the same version, so its stale classes
+            // would keep rejecting new builds. v7: EZL2 support.
+            .version(7)
         boundArgs = args
         val result = runCatching { Shizuku.bindUserService(args, conn) }
         if (result.isFailure) {
@@ -524,6 +530,34 @@ class MainActivity : ComponentActivity() {
                         dismissButton = {
                             TextButton(onClick = { showManagerDialog = false }) {
                                 Text(stringResource(R.string.manager_dialog_later))
+                            }
+                        },
+                    )
+                }
+
+                if (showRootPermissionDialog) {
+                    val canRequestRoot = SoftRebootPlan.hasSuBinary()
+                    AlertDialog(
+                        onDismissRequest = { showRootPermissionDialog = false },
+                        title = { Text(stringResource(R.string.root_permission_dialog_title), fontWeight = FontWeight.Bold) },
+                        text = { Text(rootPermissionDialogMessage) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showRootPermissionDialog = false
+                                if (canRequestRoot) softRebootNow() else openManagerApp()
+                            }) {
+                                Text(
+                                    stringResource(
+                                        if (canRequestRoot) R.string.root_permission_dialog_request
+                                        else R.string.root_permission_dialog_open_manager
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showRootPermissionDialog = false }) {
+                                Text(stringResource(R.string.dialog_cancel))
                             }
                         },
                     )
@@ -1115,7 +1149,11 @@ class MainActivity : ComponentActivity() {
                 return
             }
             if (!hasRootedSession()) {
-                appendLog("请先完成 Root 再软重启")
+                // No root yet: ask KernelSU for su (shows its superuser
+                // prompt) instead of silently refusing the soft reboot.
+                isSoftRebooting = true
+                appendLog("尚未获得 Root 权限，申请 Root 权限…")
+                requestRootPermissionForSoftReboot()
                 return
             }
             isSoftRebooting = true
@@ -1160,6 +1198,67 @@ class MainActivity : ComponentActivity() {
         startDirectRootSoftReboot(driver)
     }
 
+    /**
+     * Ask for Root permission (KernelSU superuser prompt) before a manual
+     * soft reboot. Runs `su -c id -u`; on grant we continue into the normal
+     * soft-reboot path, on denial/timeout an in-app dialog lets the user retry.
+     */
+    private fun requestRootPermissionForSoftReboot() {
+        if (!SoftRebootPlan.hasSuBinary()) {
+            isSoftRebooting = false
+            appendLog("未检测到 su，无法申请 Root 权限")
+            refreshRunEnabled()
+            updateRootBadge()
+            showRootPermissionRequest(getString(R.string.root_permission_no_su_detail))
+            return
+        }
+        setStatus(getString(R.string.status_requesting_root), Warn)
+        appendLog(getString(R.string.root_permission_requesting))
+        Thread({
+            val runner = RootCommandRunner(
+                su = SoftRebootPlan.resolveSu(),
+                logFile = File(filesDir, "softreboot.log"),
+                log = { line -> main.post { appendLog(line) } },
+            )
+            val result = runner.run("id -u", 60, "root permission", false)
+            main.post {
+                val uid = result.output.lineSequence()
+                    .map { it.trim() }
+                    .lastOrNull { it.isNotEmpty() }
+                if (!result.timedOut && result.code == 0 && uid == "0") {
+                    appendLog(getString(R.string.root_permission_granted))
+                    markRootedSession()
+                    rootDot = Accent
+                    rootLabel = getString(R.string.root_rooted)
+                    rootDetail = getString(R.string.root_rooted_detail)
+                    isSoftRebooting = false
+                    softRebootNow()
+                } else {
+                    val why = when {
+                        result.timedOut -> "等待 KernelSU 授权超时"
+                        else -> "su 返回 ${result.code}: ${result.output.take(160).ifBlank { "无输出" }}"
+                    }
+                    appendLog("Root 权限申请失败：$why")
+                    isSoftRebooting = false
+                    setStatus(getString(R.string.status_root_permission_denied), Danger)
+                    refreshRunEnabled()
+                    updateRootBadge()
+                    showRootPermissionRequest(why)
+                }
+            }
+        }, "root-permission-request").start()
+    }
+
+    private fun showRootPermissionRequest(detail: String? = null) {
+        val base = getString(R.string.root_permission_dialog_msg)
+        rootPermissionDialogMessage = if (detail.isNullOrBlank() || base.contains(detail.trim())) {
+            base
+        } else {
+            "$base\n$detail"
+        }
+        showRootPermissionDialog = true
+    }
+
     private fun startDirectRootSoftReboot(driver: String) {
         markSoftRebootPending()
         appendLog("直接 root 通道：driver=$driver")
@@ -1187,13 +1286,16 @@ class MainActivity : ComponentActivity() {
             val reason = softRebootFailureMessage(code)
             appendLog("软重启失败（$code）：$reason")
             setStatus("软重启失败：$reason", Danger)
+            if (code == SoftRebootPlan.EXIT_SU_FAILED) {
+                showRootPermissionRequest(reason)
+            }
         }
         refreshRunEnabled()
         updateRootBadge()
     }
 
     private fun softRebootFailureMessage(code: Int): String = when (code) {
-        SoftRebootPlan.EXIT_SU_FAILED -> "root 权限不可用或 KernelSU 授权失败"
+        SoftRebootPlan.EXIT_SU_FAILED -> "root权限不可用或KernelSU授权失败"
         SoftRebootPlan.EXIT_KSUD_NOT_FOUND -> "未找到可执行的 ksud"
         SoftRebootPlan.EXIT_RESTART_COMMAND_FAILED -> "重启 zygote 命令失败"
         SoftRebootPlan.EXIT_ZYGOTE_NOT_RESTARTED -> "zygote PID 未变化，未确认重启"

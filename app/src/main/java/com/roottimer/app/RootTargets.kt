@@ -28,13 +28,11 @@ data class ModelSupport(
  */
 data class TargetProfile(
     val id: String,
-    val displayName: String,
     val kernelBase: String,
     val buildCode: String,
     val deviceModels: Map<String, List<ModelSupport>>,
     val stdPayload: String,
     val lspdPayload: String,
-    val notes: String,
 ) {
     fun binding(device: String, model: String): ModelSupport? =
         deviceModels[device]?.firstOrNull { it.model == model }
@@ -51,7 +49,6 @@ enum class S24Platform {
 }
 
 data class S24Variant(
-    val series: String,
     val platform: S24Platform,
     val isS24Family: Boolean,
 )
@@ -79,7 +76,6 @@ object RootTargets {
      */
     val DZK2 = TargetProfile(
         id = "DZK2",
-        displayName = "S24 系列 · 骁龙 8 Gen 3 · DZK2",
         kernelBase = KERNEL_BUILD,
         buildCode = "DZK2",
         deviceModels = mapOf(
@@ -89,7 +85,6 @@ object RootTargets {
         ),
         stdPayload = PAYLOAD_STD_DZK2,
         lspdPayload = PAYLOAD_LSPD_DZK2,
-        notes = "offsets calibrated from S9210ZCS6DZK2 boot.img; S9280ZCS6DZK2 shares the same constants",
     )
 
     /**
@@ -99,7 +94,6 @@ object RootTargets {
      */
     val DZJ3 = TargetProfile(
         id = "DZJ3",
-        displayName = "S24 系列 · 骁龙 8 Gen 3 · DZJ3",
         kernelBase = KERNEL_BUILD,
         buildCode = "DZJ3",
         deviceModels = mapOf(
@@ -109,7 +103,6 @@ object RootTargets {
         ),
         stdPayload = PAYLOAD_STD_DZJ3,
         lspdPayload = PAYLOAD_LSPD_DZJ3,
-        notes = "offsets from docs/DZJ3_CALIBRATION.md; DZJ3 differs from DZK2 only at 4 text sites",
     )
 
     /**
@@ -123,7 +116,6 @@ object RootTargets {
      */
     val EZK5 = TargetProfile(
         id = "EZK5",
-        displayName = "S24 系列 · 骁龙 8 Gen 3 · EZK5",
         kernelBase = KERNEL_BUILD_EZK5,
         buildCode = "EZK5",
         deviceModels = mapOf(
@@ -133,10 +125,38 @@ object RootTargets {
         ),
         stdPayload = PAYLOAD_STD_EZK5,
         lspdPayload = PAYLOAD_LSPD_EZK5,
-        notes = "offsets calibrated from S9210ZCU6EZK5 boot.img (6.1.162); device-tested with KSU 3.2.5/3.3.1/3.3.2",
     )
 
-    val PROFILES: List<TargetProfile> = listOf(DZK2, DZJ3, EZK5)
+    /**
+     * EZL2: December 2026 security update on top of One UI 9 / Android 17.
+     * Kernel is still 6.1.162-android14-11-3610365; static diff of
+     * S9210ZCS6EZL2 vs S9210ZCU6EZK5 shows changes only in the networking
+     * stack (skb GRO/segment/coalesce, ip_append_page, esp/esp6 input).
+     * Every exploit constant (static symbols, kmem_cache_alloc return sites,
+     * BTF layouts, selinux_state/anon_pipe_buf_ops data) is unchanged, and
+     * CVE-2026-98260 is still unfixed (begin_new_exec order identical), so
+     * the EZK5 payloads are reused. S9210ZCS6EZL2 boot.img was derived from
+     * the official EZK5->EZL2 incremental OTA (boot.img.p); S9260ZCS6EZL2 /
+     * S9280ZCS6EZL2 boot.img were extracted from their official AP packages.
+     * All three share the same symbol addresses, BTF layouts and exploit
+     * call sites; S9260/S9280 differ only in 7 unused .rodata strings
+     * (exactly like the EZK5 trio). S9210ZCS6EZL2 is device-tested (KSU
+     * 3.3.2 KDP, 3.513 s, no panic); e2q/e3q device test pending.
+     */
+    val EZL2 = TargetProfile(
+        id = "EZL2",
+        kernelBase = KERNEL_BUILD_EZK5,
+        buildCode = "EZL2",
+        deviceModels = mapOf(
+            models("e1q", "SM-S9210" to (TargetVerification.VERIFIED to "S9210ZCS6EZL2 真机实测通过（KSU 3.3.2 KDP，3.513s 到 KSU_LOADED，无 panic）")),
+            models("e2q", "SM-S9260" to (TargetVerification.CALIBRATED to "S9260ZCS6EZL2 静态定标与 S9210 一致（仅 7 个未使用 .rodata 符号位移），复用 ezk5 载荷，待真机复验")),
+            models("e3q", "SM-S9280" to (TargetVerification.CALIBRATED to "S9280ZCS6EZL2 静态定标与 S9210 一致（仅 7 个未使用 .rodata 符号位移），复用 ezk5 载荷，待真机复验")),
+        ),
+        stdPayload = PAYLOAD_STD_EZK5,
+        lspdPayload = PAYLOAD_LSPD_EZK5,
+    )
+
+    val PROFILES: List<TargetProfile> = listOf(DZK2, DZJ3, EZK5, EZL2)
 
     private val PINEAPPLE_DEVICES = setOf("e1q", "e2q", "e3q")
     private val EXYNOS_2400_DEVICES = setOf("e1s", "e2s")
@@ -165,15 +185,8 @@ object RootTargets {
             byModel.isS24Family -> byModel.platform
             else -> S24Platform.NOT_S24
         }
-        val series = when {
-            device == "e1q" || device == "e1s" || model.startsWith("SM-S921") || model == "SC-51E" || model == "SCG25" -> "Galaxy S24"
-            device == "e2q" || device == "e2s" || model.startsWith("SM-S926") -> "Galaxy S24+"
-            device == "e3q" || model.startsWith("SM-S928") || model == "SC-52E" || model == "SCG26" -> "Galaxy S24 Ultra"
-            device == "r12s" || device == "essi" || model.startsWith("SM-S721") -> "Galaxy S24 FE"
-            else -> "未知机型"
-        }
         val isFamily = platform != S24Platform.NOT_S24 || byModel.isS24Family
-        return S24Variant(if (isFamily) series else "未知机型", if (isFamily) platform else S24Platform.NOT_S24, isFamily)
+        return S24Variant(if (isFamily) platform else S24Platform.NOT_S24, isFamily)
     }
 
     private data class ModelHint(val isS24Family: Boolean, val platform: S24Platform)
